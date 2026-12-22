@@ -129,6 +129,35 @@ func rand_offset() int32 {
 	return rand.Int31n(20) - 10
 }
 
+// thumb_drift: smooth, correlated wander (Ornstein-Uhlenbeck) instead of
+// white noise, so the wheel point drifts like a thumb rather than scribbling.
+// Called every ~4ms tick. Tune with the three constants below.
+const (
+	drift_theta = 0.015 // pull back to centre per tick (lower = slower, wider drift)
+	drift_sigma = 1.6   // random push per tick (higher = more movement)
+	drift_limit = 16.0   // hard clamp in px
+)
+
+type thumb_drift struct {
+	x, y float64
+}
+
+func (d *thumb_drift) step() (int32, int32) {
+	d.x += -drift_theta*d.x + drift_sigma*rand.NormFloat64()
+	d.y += -drift_theta*d.y + drift_sigma*rand.NormFloat64()
+	if d.x > drift_limit {
+		d.x = drift_limit
+	} else if d.x < -drift_limit {
+		d.x = -drift_limit
+	}
+	if d.y > drift_limit {
+		d.y = drift_limit
+	} else if d.y < -drift_limit {
+		d.y = -drift_limit
+	}
+	return int32(math.Round(d.x)), int32(math.Round(d.y))
+}
+
 func InitTouchHandler(
 	mapperFilePath string,
 	events chan *event_pack,
@@ -599,6 +628,7 @@ func (self *TouchHandler) getViewStartPos() (int32, int32) {
 }
 
 func (self *TouchHandler) handel_view_move(offset_x int32, offset_y int32) { //视角移动
+	if view_blocked() { return }
 	self.view_lock.Lock()
 	defer self.view_lock.Unlock()
 	if self.measure_sensitivity_mode {
@@ -740,14 +770,19 @@ func update_wheel_xy(last_x, last_y, target_x, target_y int32) (int32, int32) {
 }
 
 func (self *TouchHandler) loop_handel_wasd_wheel() { //循环处理wasd映射轮盘并控制释放
+	var drift thumb_drift
+	var shape thumb_shape
+	var spring thumb_spring
 	for {
 		select {
 		case <-global_close_signal:
 			return
 		default:
 			wasd_wheel_target_x, wasd_wheel_target_y, wheel_asix_x, wheel_asix_y := self.get_wasd_now_target() //获取目标位置
+			wasd_wheel_target_x, wasd_wheel_target_y = shape.apply(self.wheel_init_x, self.wheel_init_y, wasd_wheel_target_x, wasd_wheel_target_y)
 			if wheel_asix_x == 0 && wheel_asix_y == 0 {
 				self.wasd_wheel_released = true //如果wasd目标位置 等于 wasd轮盘初始位置 则认为轮盘释放
+				spring.reset()
 				self.wheel_pos_last_x = self.wheel_init_x + rand_offset()
 				self.wheel_pos_last_y = self.wheel_init_y + rand_offset()
 			} else {
@@ -755,7 +790,8 @@ func (self *TouchHandler) loop_handel_wasd_wheel() { //循环处理wasd映射轮
 				if self.pm == nil {
 					if self.wheel_pos_last_x != wasd_wheel_target_x || self.wheel_pos_last_y != wasd_wheel_target_y {
 						self.wheel_pos_last_x, self.wheel_pos_last_y = update_wheel_xy(self.wheel_pos_last_x, self.wheel_pos_last_y, wasd_wheel_target_x, wasd_wheel_target_y)
-						self.handel_wheel_action(Wheel_action_move, self.wheel_pos_last_x+rand_offset(), self.wheel_pos_last_y+rand_offset())
+						dx, dy := drift.step()
+						px, py := spring.follow(self.wheel_pos_last_x+dx, self.wheel_pos_last_y+dy); self.handel_wheel_action(Wheel_action_move, px, py)
 						// self.handel_wheel_action(Wheel_action_move, self.wasd_wheel_last_x, self.wasd_wheel_last_y)
 					}
 				} else {
@@ -868,7 +904,7 @@ func (self *TouchHandler) execute_key_action(start time.Time, key_name string, u
 					if !ok || saved.(int32) != tid {
 						return
 					}
-					self.touch_move(tid, x+rand_offset(), y+rand_offset(), true)
+					// no hold jitter
 				}
 			})()
 		case UP:
@@ -1005,6 +1041,7 @@ func (self *TouchHandler) execute_key_action(start time.Time, key_name string, u
 			self.key_action_state_save.Delete(key_name)
 			self.view_lock.Lock()
 			self.view_action_select = struct{ x, y int32 }{-1, -1}
+			block_view_for(action.Get("RESUME_DELAY").MustInt(75))
 			if self.view_id != -1 {
 				self.view_id = self.touch_release(self.view_id)
 			}
@@ -1014,6 +1051,7 @@ func (self *TouchHandler) execute_key_action(start time.Time, key_name string, u
 		separat := action.Get("SEPARAT").MustBool() //双击在一次按下抬起完成 还是一次按键对应一个点
 		release_mouse := action.Get("RELEASE_MOUSE").MustBool()
 		execTouch := action.Get("TOUCH").MustBool()
+		resume_delay := action.Get("RESUME_DELAY").MustInt(300)
 		x_start := int32(action.Get("POS_S").GetIndex(0).GetIndex(0).MustFloat64()*float64(self.rel_screen_x)) + rand_offset()
 		y_start := int32(action.Get("POS_S").GetIndex(0).GetIndex(1).MustFloat64()*float64(self.rel_screen_y)) + rand_offset()
 		x_end := int32(action.Get("POS_S").GetIndex(1).GetIndex(0).MustFloat64()*float64(self.rel_screen_x)) + rand_offset()
@@ -1024,6 +1062,7 @@ func (self *TouchHandler) execute_key_action(start time.Time, key_name string, u
 					self.key_action_state_save.Store(key_name, true)
 					go (func() {
 						if release_mouse {
+							smart_toggle_bump()
 							self.map_temporary_off = true
 							self.map_switch_signal <- false
 							self.view_lock.Lock()
@@ -1039,15 +1078,7 @@ func (self *TouchHandler) execute_key_action(start time.Time, key_name string, u
 				} else {
 					self.key_action_state_save.Delete(key_name)
 					go (func() {
-						if release_mouse {
-							self.map_temporary_off = false
-							self.map_switch_signal <- true
-						}
-						if execTouch {
-							tid := self.touch_require(x_end, y_end, true)
-							time.Sleep(time.Duration(8) * time.Millisecond) //8ms 120HZ下一次
-							self.touch_release(tid)
-						}
+						self.smart_toggle_close(release_mouse, execTouch, x_end, y_end, resume_delay)
 					})()
 				}
 			}
@@ -1055,6 +1086,7 @@ func (self *TouchHandler) execute_key_action(start time.Time, key_name string, u
 			if up_down == DOWN {
 				go (func() {
 					if release_mouse {
+						smart_toggle_bump()
 						self.map_temporary_off = true
 						self.map_switch_signal <- false
 						self.view_lock.Lock()
@@ -1069,15 +1101,7 @@ func (self *TouchHandler) execute_key_action(start time.Time, key_name string, u
 				})()
 			} else {
 				go (func() {
-					if release_mouse {
-						self.map_temporary_off = false
-						self.map_switch_signal <- true
-					}
-					if execTouch {
-						tid := self.touch_require(x_end, y_end, true)
-						time.Sleep(time.Duration(8) * time.Millisecond) //8ms 120HZ下一次
-						self.touch_release(tid)
-					}
+					self.smart_toggle_close(release_mouse, execTouch, x_end, y_end, resume_delay)
 				})()
 			}
 		}

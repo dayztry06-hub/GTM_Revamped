@@ -269,6 +269,10 @@ func (self *v_mouse_controller) loop_handel_v_mouse_wheel_move() {
 				}
 			}
 		default:
+			if counter >= 200 {
+				time.Sleep(time.Duration(10) * time.Millisecond)
+				continue
+			}
 			if counter < 200 {
 				counter++
 				time.Sleep(time.Duration(1) * time.Millisecond)

@@ -85,7 +85,7 @@ export default defineConfig(({ mode }) => {
       __BUILD_TARGET__: JSON.stringify(buildTarget),
       __BUILD_TARGETS__: JSON.stringify(BUILD_TARGETS),
     },
-    plugins: [react(), buildTargetTitle(buildTarget), viteSingleFile(), minifySingleFileHtml()],
+    plugins: [react(), buildTargetTitle(buildTarget), viteSingleFile()],
     server: {
       proxy: buildTarget === 'pico' ? {
         '/': {
