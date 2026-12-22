@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/bitly/go-simplejson"
@@ -62,6 +63,7 @@ type TouchHandler struct {
 	wasd_wheel_target_y     int32    //wasd当前目标位置y
 	wasd_up_down_statues    []bool
 	key_action_state_save   sync.Map
+	hz                      atomic.Pointer[hz_runtime] //humanizer, nil = off
 	BTN_SELECT_UP_DOWN      int32
 	// KEYBOARD_SWITCH_KEY_NAME  string
 	KEYBOARD_SWITCH_KEY_NAME_S map[string]bool //键盘切换映射的按键集合
@@ -366,7 +368,7 @@ func InitTouchHandler(
 		)
 	}
 
-	return &TouchHandler{
+	th := &TouchHandler{
 		events:             events,
 		touch_control_func: touch_control_func,
 		u_input:            u_input,
@@ -431,6 +433,8 @@ func InitTouchHandler(
 		wheel_shift_range:          int32(config_json.Get("WHEEL").Get("SHIFT_RANGE").MustFloat64() * float64(screenSizeX)),
 		pm:                         pm,
 	}
+	th.hz_configure(config_json)
+	return th
 }
 
 // 交接延迟（新旧触摸重叠时长），配置缺失或<=0时回退默认7ms（约覆盖120Hz一帧）
@@ -479,6 +483,7 @@ func (self *TouchHandler) reloadConfigure(mapperFilePath string) {
 	self.view_slide_range = int32(config_json.Get("MOUSE").Get("SLIDE_RANGE").MustFloat64() * 0x7ffffffe)
 	self.view_slide_range_enable = config_json.Get("MOUSE").Get("SLIDE_RANGE_ENABLE").MustBool()
 	self.view_handoff_delay = getViewHandoffDelay(config_json)
+	self.hz_configure(config_json)
 	self.view_current_x = int32(config_json.Get("MOUSE").Get("POS").GetIndex(0).MustFloat64() * float64(screenSizeX))
 	self.view_current_y = int32(config_json.Get("MOUSE").Get("POS").GetIndex(1).MustFloat64() * float64(screenSizeY))
 	self.view_speed_x = int32(config_json.Get("MOUSE").Get("SPEED").GetIndex(0).MustFloat64() * 0x7ffffffe / float64(screenSizeX))
@@ -894,6 +899,10 @@ func (self *TouchHandler) execute_key_action(start time.Time, key_name string, u
 			}
 			x := int32(action.Get("POS").GetIndex(0).MustFloat64()*float64(self.rel_screen_x)) + rand_offset()
 			y := int32(action.Get("POS").GetIndex(1).MustFloat64()*float64(self.rel_screen_y)) + rand_offset()
+			if rt := self.hz_for(action); rt != nil && rt.hold {
+				self.key_action_state_save.Store(key_name, rt.eng.hold_begin(float64(x), float64(y)))
+				return
+			}
 			tid := self.touch_require(x, y, true)
 			self.key_action_state_save.Store(key_name, tid)
 			go (func() {
@@ -912,6 +921,11 @@ func (self *TouchHandler) execute_key_action(start time.Time, key_name string, u
 				logger.Errorf("key[%s]%s\t状态异常，忽略此次事件", key_name, UDF[up_down])
 				return
 			}
+			if hd, ok := state.(*hz_held); ok {
+				hd.release()
+				self.key_action_state_save.Delete(key_name)
+				return
+			}
 			tid := state.(int32)
 			self.touch_release(tid)
 			self.key_action_state_save.Delete(key_name)
@@ -921,9 +935,11 @@ func (self *TouchHandler) execute_key_action(start time.Time, key_name string, u
 			go (func() {
 				x := int32(action.Get("POS").GetIndex(0).MustFloat64()*float64(self.rel_screen_x)) + rand_offset()
 				y := int32(action.Get("POS").GetIndex(1).MustFloat64()*float64(self.rel_screen_y)) + rand_offset()
-				tid := self.touch_require(x, y, true)
-				time.Sleep(time.Duration(8) * time.Millisecond) //8ms 120HZ下一次
-				self.touch_release(tid)
+				if self.hz_for(action) != nil {
+					self.tap_sync(key_name, x, y, true)
+				} else {
+					self.tap_legacy(x, y)
+				}
 			})()
 		}
 
@@ -941,10 +957,16 @@ func (self *TouchHandler) execute_key_action(start time.Time, key_name string, u
 			self.key_action_state_save.Store(key_name, true)
 			go (func() {
 				for {
-					tid := self.touch_require(x+rand_offset(), y+rand_offset(), true)
-					time.Sleep(time.Duration(down_time) * time.Millisecond)
-					self.touch_release(tid)
-					time.Sleep(time.Duration(interval_time) * time.Millisecond)
+					if rt := self.hz_for(action); rt != nil {
+						d, iv := rt.eng.auto_fire_times(float64(down_time), float64(interval_time))
+						rt.eng.tap(key_name, float64(x+rand_offset()), float64(y+rand_offset()), hz_tap_opts{fixed_ms: d})
+						time.Sleep(time.Duration(iv * float64(time.Millisecond)))
+					} else {
+						tid := self.touch_require(x+rand_offset(), y+rand_offset(), true)
+						time.Sleep(time.Duration(down_time) * time.Millisecond)
+						self.touch_release(tid)
+						time.Sleep(time.Duration(interval_time) * time.Millisecond)
+					}
 					if running, ok := self.key_action_state_save.Load(key_name); !ok || running == false {
 						break
 					}
@@ -969,6 +991,23 @@ func (self *TouchHandler) execute_key_action(start time.Time, key_name string, u
 			tid_save := make([]int32, 0)
 			release_signal := make(chan bool, 16)
 			self.key_action_state_save.Store(key_name, release_signal)
+			if rt := self.hz_for(action); rt != nil && rt.hold {
+				go (func() {
+					holds := make([]*hz_held, 0)
+					for i := range action.Get("POS_S").MustArray() {
+						x := int32(action.Get("POS_S").GetIndex(i).GetIndex(0).MustFloat64()*float64(self.rel_screen_x)) + rand_offset()
+						y := int32(action.Get("POS_S").GetIndex(i).GetIndex(1).MustFloat64()*float64(self.rel_screen_y)) + rand_offset()
+						holds = append(holds, rt.eng.hold_begin(float64(x), float64(y))) //the engine staggers the downs 8..20ms
+					}
+					<-release_signal
+					self.key_action_state_save.Delete(key_name)
+					for i := len(holds) - 1; i >= 0; i-- {
+						holds[i].release()
+						time.Sleep(rt.eng.stagger_pause())
+					}
+				})()
+				return
+			}
 			go (func() {
 				for i := range action.Get("POS_S").MustArray() {
 					x := int32(action.Get("POS_S").GetIndex(i).GetIndex(0).MustFloat64()*float64(self.rel_screen_x)) + rand_offset()
@@ -1001,6 +1040,18 @@ func (self *TouchHandler) execute_key_action(start time.Time, key_name string, u
 			go (func() {
 				pos_len := len(action.Get("POS_S").MustArray())
 				interval_time := action.Get("INTERVAL").GetIndex(0).MustInt()
+				if rt := self.hz_for(action); rt != nil && pos_len >= 2 {
+					pts := make([]hz_pt, pos_len)
+					for i := range pts {
+						pts[i] = hz_pt{
+							action.Get("POS_S").GetIndex(i).GetIndex(0).MustFloat64() * float64(self.rel_screen_x),
+							action.Get("POS_S").GetIndex(i).GetIndex(1).MustFloat64() * float64(self.rel_screen_y),
+						}
+					}
+					legs := pos_len - 1
+					rt.eng.drag(pts, float64(interval_time*legs))
+					return
+				}
 				init_x := int32(action.Get("POS_S").GetIndex(0).GetIndex(0).MustFloat64() * float64(self.rel_screen_x))
 				init_y := int32(action.Get("POS_S").GetIndex(0).GetIndex(1).MustFloat64() * float64(self.rel_screen_y))
 				tid := self.touch_require(init_x, init_y, true)
@@ -1070,9 +1121,7 @@ func (self *TouchHandler) execute_key_action(start time.Time, key_name string, u
 							self.view_lock.Unlock()
 						}
 						if execTouch {
-							tid := self.touch_require(x_start, y_start, true)
-							time.Sleep(time.Duration(8) * time.Millisecond) //8ms 120HZ下一次
-							self.touch_release(tid)
+							self.tap_sync("SMART_TOGGLE", x_start, y_start, false)
 						}
 					})()
 				} else {
@@ -1094,9 +1143,7 @@ func (self *TouchHandler) execute_key_action(start time.Time, key_name string, u
 						self.view_lock.Unlock()
 					}
 					if execTouch {
-						tid := self.touch_require(x_start, y_start, true)
-						time.Sleep(time.Duration(8) * time.Millisecond) //8ms 120HZ下一次
-						self.touch_release(tid)
+						self.tap_sync("SMART_TOGGLE", x_start, y_start, false)
 					}
 				})()
 			} else {
