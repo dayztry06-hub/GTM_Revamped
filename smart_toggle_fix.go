@@ -14,9 +14,7 @@ func smart_toggle_bump() int64 {
 func (self *TouchHandler) smart_toggle_close(release_mouse, execTouch bool, x_end, y_end int32, resume_delay int) {
 	gen := smart_toggle_bump()
 	if execTouch {
-		tid := self.touch_require(x_end, y_end, true)
-		time.Sleep(time.Duration(8) * time.Millisecond)
-		self.touch_release(tid)
+		self.tap_sync("SMART_TOGGLE", x_end, y_end, false)
 	}
 	if !release_mouse {
 		return

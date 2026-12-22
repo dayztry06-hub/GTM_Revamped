@@ -34,6 +34,8 @@ const (
 	//-------------------------------appends-------------------------------//
 	absMtTouchMajor = 0x30
 	absMtWidthMajor = 0x32
+	absMtPressure   = 0x3a
+	absMtToolType   = 0x37
 )
 
 //---------------------------------IOCTL--------------------------------------//

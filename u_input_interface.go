@@ -49,6 +49,8 @@ func create_u_input_touch_screen() *os.File {
 
 	ioctl(deviceFile.Fd(), UISETABSBIT(), absMtTouchMajor)
 	ioctl(deviceFile.Fd(), UISETABSBIT(), absMtWidthMajor)
+	ioctl(deviceFile.Fd(), UISETABSBIT(), absMtPressure)
+	ioctl(deviceFile.Fd(), UISETABSBIT(), absMtToolType)
 	ioctl(deviceFile.Fd(), UISETABSBIT(), absMtPositionX)
 	ioctl(deviceFile.Fd(), UISETABSBIT(), absMtPositionY)
 
@@ -59,6 +61,8 @@ func create_u_input_touch_screen() *os.File {
 	absMin[absMtPositionY] = 0
 	absMin[absMtTouchMajor] = 0
 	absMin[absMtWidthMajor] = 0
+	absMin[absMtPressure] = 0
+	absMin[absMtToolType] = 0
 	absMin[absMtSlot] = 0
 	absMin[absMtTrackingId] = 0
 
@@ -71,6 +75,8 @@ func create_u_input_touch_screen() *os.File {
 
 	absMax[absMtTouchMajor] = 255
 	absMax[absMtWidthMajor] = 0
+	absMax[absMtPressure] = 255 // 255 normalises to 1.0, same as a panel without a pressure axis
+	absMax[absMtToolType] = 2   // evdev MT_TOOL_FINGER=0, MT_TOOL_PEN=1, MT_TOOL_PALM=2
 	absMax[absMtSlot] = 9
 	absMax[absMtTrackingId] = 65535
 
@@ -244,6 +250,8 @@ const (
 	ABS_MT_POSITION_Y  = 0x36
 	ABS_MT_TOUCH_MAJOR = 0x30
 	ABS_MT_PRESSURE    = 0x3a
+	ABS_MT_TOOL_TYPE   = 0x37
+	MT_TOOL_FINGER     = 0 // evdev value. Android's TOOL_TYPE_FINGER (=1) is a different enum.
 	ABS_MT_SLOT        = 0x2F
 	ABS_MT_TRACKING_ID = 0x39
 	SYN_MT_REPORT      = 0x02
@@ -309,6 +317,7 @@ func handel_touch_using_uinput_touch() touch_control_func {
 		{Type: EV_ABS, Code: ABS_MT_POSITION_Y, Value: 0},
 		{Type: EV_ABS, Code: ABS_MT_TOUCH_MAJOR, Value: 4},
 		{Type: EV_ABS, Code: ABS_MT_PRESSURE, Value: 1},
+		{Type: EV_ABS, Code: ABS_MT_TOOL_TYPE, Value: MT_TOOL_FINGER},
 		{Type: EV_KEY, Code: BTN_TOUCH, Value: DOWN},
 		{Type: EV_SYN, Code: 0, Value: 0},
 	})
@@ -320,6 +329,7 @@ func handel_touch_using_uinput_touch() touch_control_func {
 		{Type: EV_ABS, Code: ABS_MT_POSITION_Y, Value: 0},
 		{Type: EV_ABS, Code: ABS_MT_TOUCH_MAJOR, Value: 4},
 		{Type: EV_ABS, Code: ABS_MT_PRESSURE, Value: 1},
+		{Type: EV_ABS, Code: ABS_MT_TOOL_TYPE, Value: MT_TOOL_FINGER},
 		{Type: EV_SYN, Code: 0, Value: 0},
 	})
 
@@ -381,6 +391,9 @@ func handel_touch_using_uinput_touch() touch_control_func {
 		case TouchActionRequire:
 			x, y := rotateAbsoluteXY(control_data.x, control_data.y)
 			last_id = control_data.id
+			major, pressure := hz_resolve_attrs(control_data, true)
+			require_init.Events[4].Value, require_init.Events[5].Value = major, pressure
+			require.Events[4].Value, require.Events[5].Value = major, pressure
 			if count += 1; count == 1 {
 				require_init.Events[0].Value = control_data.id
 				require_init.Events[1].Value = control_data.id
@@ -414,16 +427,19 @@ func handel_touch_using_uinput_touch() touch_control_func {
 			}
 		case TouchActionMove:
 			x, y := rotateAbsoluteXY(control_data.x, control_data.y)
+			major, pressure := hz_resolve_attrs(control_data, false)
 			if last_id != control_data.id {
 				last_id = control_data.id
 				switch_move.Events[0].Value = control_data.id
 				switch_move.Events[1].Value = x
 				switch_move.Events[2].Value = y
+				switch_move.Events[3].Value, switch_move.Events[4].Value = major, pressure
 				unix.Write(unixFd, switch_move.data)
 
 			} else {
 				move.Events[0].Value = x
 				move.Events[1].Value = y
+				move.Events[2].Value, move.Events[3].Value = major, pressure
 				unix.Write(unixFd, move.data)
 			}
 		}

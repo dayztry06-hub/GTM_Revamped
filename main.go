@@ -43,6 +43,8 @@ type touch_control_pack struct {
 	y        int32
 	screen_x int32
 	screen_y int32
+	major    int32 //0 = unset, writer picks the value
+	pressure int32 //0 = unset, writer picks the value
 }
 
 type u_input_control_pack struct {
