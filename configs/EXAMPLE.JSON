@@ -36,6 +36,14 @@
                 "KEY_D"
             ]
         },
+        "HUMANIZE": {
+            "ENABLE": true,
+            "PROFILE": "competitive",
+            "FLOOR": true,
+            "HOLD": true,
+            "MISCLICK": false,
+            "SEED": 0
+        },
         "KEY_MAPS": {
             "BTN_LEFT": {
                 "TYPE": "PRESS",
