@@ -65,21 +65,19 @@ func (n *hz_slow_noise) at(t float64) float64 {
 }
 
 // hz_class holds the budgets of one gesture class. Scale multiplies the drift
-// bound and push size (the DRIFT_SCALE config knob), not timing.
+// bound and push size (the DRIFT_SCALE config knob), not timing. Peak is the
+// window the TOUCH_MAJOR peak of a contact of this class is drawn from.
 type hz_class struct {
 	DriftBound, DriftTheta, DriftSigma float64 // px, per innovation, px
 	DriftStepMin, DriftStepMax         float64 // ms between innovations
 	DriftCutHz                         float64
-	PressSd, PressTheta                float64 // fraction of peak
-	PressStepMin, PressStepMax         float64
-	PressCutHz                         float64
+	Peak                               hz_range
 	Scale                              float64
 }
 
 func (c hz_class) scaled(k float64) hz_class {
 	c.DriftBound *= k
 	c.DriftSigma *= k
-	c.PressSd *= k
 	return c
 }
 
@@ -94,12 +92,6 @@ func (c hz_class) sc() float64 {
 func (c hz_class) drift_noise(r *hz_rng, axis_k float64) *hz_slow_noise {
 	k := c.sc() * axis_k
 	return hz_new_slow_noise(r, c.DriftBound*k, c.DriftTheta, c.DriftSigma*k, c.DriftStepMin, c.DriftStepMax, c.DriftCutHz)
-}
-
-// press_noise builds the relative pressure wobble (fraction of peak).
-func (c hz_class) press_noise(r *hz_rng) *hz_slow_noise {
-	sig := c.PressSd * math.Sqrt(1-(1-c.PressTheta)*(1-c.PressTheta))
-	return hz_new_slow_noise(r, 3*c.PressSd, c.PressTheta, sig, c.PressStepMin, c.PressStepMax, c.PressCutHz)
 }
 
 // hz_drift2 is a two axis drift where one axis dominates, as a finger's does.

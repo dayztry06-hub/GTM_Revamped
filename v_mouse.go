@@ -33,9 +33,9 @@ func init_v_mouse_controller(
 	udp_write_ch := make(chan []byte)
 	go (func() {
 		// socket, err := net.DialUDP("udp", nil, &addr)
-		localAddr, err := net.ResolveUDPAddr("udp", ":0") // 使用随机本地端口
+		localAddr, err := net.ResolveUDPAddr("udp", ":0") // use a random local port
 		if err != nil {
-			logger.Errorf("解析本地地址失败: %s", err.Error())
+			logger.Errorf("failed to parse the local address: %s", err.Error())
 			os.Exit(3)
 		}
 		socket, err := net.ListenUDP("udp", localAddr)
@@ -44,21 +44,21 @@ func init_v_mouse_controller(
 			return
 		}
 		if err != nil {
-			logger.Errorf("连接v_mouse失败 : %s", err.Error())
+			logger.Errorf("failed to connect to v_mouse : %s", err.Error())
 			os.Exit(3)
 		}
 		defer socket.Close()
 		localAddrReal := socket.LocalAddr().(*net.UDPAddr)
-		logger.Infof("v_mouse服务启动在端口: %d", localAddrReal.Port)
+		logger.Infof("v_mouse listening on port: %d", localAddrReal.Port)
 
-		// 启动读取goroutine
-		udpRecvCh := make(chan []byte, 100) // 缓冲大小可以根据需要调整
+		// start the read goroutine
+		udpRecvCh := make(chan []byte, 100) // the buffer size can be adjusted as needed
 		go func() {
 			readBuffer := make([]byte, 32)
 			for {
 				select {
 				case <-global_close_signal:
-					close(udpRecvCh) // 关闭管道
+					close(udpRecvCh) // close the pipe
 					return
 				default:
 					n, remoteAddr, err := socket.ReadFromUDP(readBuffer)
@@ -66,14 +66,14 @@ func init_v_mouse_controller(
 						if netErr, ok := err.(net.Error); ok && netErr.Timeout() {
 							continue
 						}
-						logger.Errorf("读取UDP数据失败: %s", err.Error())
+						logger.Errorf("failed to read UDP data: %s", err.Error())
 						continue
 					}
 					if n > 0 {
 						data := make([]byte, n)
 						copy(data, readBuffer[:n])
 						global_device_orientation = int32(data[0])
-						logger.Debugf("从 %s 接收到 vpoint上报屏幕方向 %d ", remoteAddr.String(), int32(data[0]))
+						logger.Debugf("received the screen orientation %d reported by vpoint from %s ", remoteAddr.String(), int32(data[0]))
 					}
 				}
 			}
@@ -166,7 +166,7 @@ func (self *v_mouse_controller) main_loop() {
 	}
 }
 
-func (self *v_mouse_controller) display_mouse_control(show, downing bool, abs_x, abs_y int32) { //控制鼠标图标
+func (self *v_mouse_controller) display_mouse_control(show, downing bool, abs_x, abs_y int32) { //controls the mouse icon
 	var show_int int32
 	if show {
 		show_int = 1
@@ -227,7 +227,7 @@ func (self *v_mouse_controller) on_left_btn(up_down int32) {
 	}
 }
 
-func (self *v_mouse_controller) on_hwheel_action(value int32) { //有待优化
+func (self *v_mouse_controller) on_hwheel_action(value int32) { //to be optimized
 	if self.working {
 		self.wheel_move_chan <- value * -40
 	} else {

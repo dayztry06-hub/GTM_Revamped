@@ -40,8 +40,8 @@ func create_u_input_touch_screen() *os.File {
 		return nil
 	}
 	ioctl(deviceFile.Fd(), UISETEVBIT(), evKey)
-	ioctl(deviceFile.Fd(), UISETKEYBIT(), 0x014a) //一个是BTN_TOUCH 一个不知道是啥
-	ioctl(deviceFile.Fd(), UISETKEYBIT(), 0x003e) //是从手机直接copy出来的
+	ioctl(deviceFile.Fd(), UISETKEYBIT(), 0x014a) //one is BTN_TOUCH, no idea what the other one is
+	ioctl(deviceFile.Fd(), UISETKEYBIT(), 0x003e) //copied straight from a phone
 
 	ioctl(deviceFile.Fd(), UISETEVBIT(), evAbs)
 	ioctl(deviceFile.Fd(), UISETABSBIT(), absMtSlot)
@@ -67,15 +67,15 @@ func create_u_input_touch_screen() *os.File {
 	absMin[absMtTrackingId] = 0
 
 	var absMax [absCnt]int32
-	// absMax[absMtPositionX] = width << touch_pos_scale  //可以通过缩放 来获得更高精度
-	// absMax[absMtPositionY] = height << touch_pos_scale //坐标系会自动以原点缩放
+	// absMax[absMtPositionX] = width << touch_pos_scale  //scaling gives higher precision
+	// absMax[absMtPositionY] = height << touch_pos_scale //the coordinate system scales around the origin automatically
 
 	absMax[absMtPositionX] = 0x7ffffffe
 	absMax[absMtPositionY] = 0x7ffffffe
 
-	absMax[absMtTouchMajor] = 255
+	absMax[absMtTouchMajor] = 28 // same max as the reference panel (Lenovo Y700 Gen 3 capture), Android normalises by it
 	absMax[absMtWidthMajor] = 0
-	absMax[absMtPressure] = 255 // 255 normalises to 1.0, same as a panel without a pressure axis
+	absMax[absMtPressure] = 1 // binary like the reference panel: raw 1 while down is MotionEvent pressure 1.0
 	absMax[absMtToolType] = 2   // evdev MT_TOOL_FINGER=0, MT_TOOL_PEN=1, MT_TOOL_PALM=2
 	absMax[absMtSlot] = 9
 	absMax[absMtTrackingId] = 65535
@@ -102,7 +102,7 @@ func create_u_input_touch_screen() *os.File {
 // func create_u_input_touch_screen(index int) *os.File {
 // 	fd, err := os.OpenFile(fmt.Sprintf("/dev/input/event%d", index), os.O_RDONLY, 0)
 // 	if err != nil {
-// 		logger.Errorf("读取设备失败 : %v", err)
+// 		logger.Errorf("failed to read device : %v", err)
 // 		return nil
 // 	}
 // 	d := evdev.Open(fd)
@@ -116,7 +116,7 @@ func create_u_input_touch_screen() *os.File {
 
 // 	ioctl(deviceFile.Fd(), UISETEVBIT(), evKey)
 // 	for key := range d.KeyTypes() {
-// 		ioctl(deviceFile.Fd(), UISETKEYBIT(), uintptr(key)) //一个是BTN_TOUCH 一个不知道是啥
+// 		ioctl(deviceFile.Fd(), UISETKEYBIT(), uintptr(key)) //one is BTN_TOUCH, no idea what the other one is
 // 	}
 
 // 	ioctl(deviceFile.Fd(), UISETEVBIT(), evAbs)
@@ -293,17 +293,17 @@ func getEventsMMap(events []evdev.Event) EventMap {
 	eventPtr := unsafe.Pointer(&events[0])
 	sizeofEvent := int(unsafe.Sizeof(events[0]))
 	byteSlice := unsafe.Slice((*byte)(eventPtr), len(events)*sizeofEvent)
-	// 3. 原 slice 头复用，避免 runtime 再分配
+	// 3. reuse the original slice header to avoid another runtime allocation
 	return EventMap{
-		data:   byteSlice, // []byte 视图
-		Events: events,    // []Event 视图
+		data:   byteSlice, // []byte view
+		Events: events,    // []Event view
 	}
 }
 
 func handel_touch_using_uinput_touch() touch_control_func {
-	var count int32 = 0    //BTN_TOUCH 申请时为1 则按下 释放时为0 则松开
-	var last_id int32 = -1 //ABS_MT_SLOT last_id每次动作后修改 如果不等则额外发送MT_SLOT事件
-	logger.Info("已创建虚拟触屏 ( 0x7ffffffe x 0x7ffffffe )")
+	var count int32 = 0    //BTN_TOUCH is 1 on require (down) and 0 on release (up)
+	var last_id int32 = -1 //ABS_MT_SLOT last_id is updated after every action, if it differs an extra MT_SLOT event is sent
+	logger.Info("virtual touchscreen created ( 0x7ffffffe x 0x7ffffffe )")
 	fd := create_u_input_touch_screen()
 	unixFd := int(fd.Fd())
 	go func() {
@@ -370,7 +370,6 @@ func handel_touch_using_uinput_touch() touch_control_func {
 		{Type: EV_ABS, Code: ABS_MT_POSITION_X, Value: 0},
 		{Type: EV_ABS, Code: ABS_MT_POSITION_Y, Value: 0},
 		{Type: EV_ABS, Code: ABS_MT_TOUCH_MAJOR, Value: 4},
-		{Type: EV_ABS, Code: ABS_MT_PRESSURE, Value: 1},
 		{Type: EV_SYN, Code: 0, Value: 0},
 	})
 
@@ -378,22 +377,21 @@ func handel_touch_using_uinput_touch() touch_control_func {
 		{Type: EV_ABS, Code: ABS_MT_POSITION_X, Value: 0},
 		{Type: EV_ABS, Code: ABS_MT_POSITION_Y, Value: 0},
 		{Type: EV_ABS, Code: ABS_MT_TOUCH_MAJOR, Value: 4},
-		{Type: EV_ABS, Code: ABS_MT_PRESSURE, Value: 1},
 		{Type: EV_SYN, Code: 0, Value: 0},
 	})
 
 	return func(control_data touch_control_pack) {
 		// logger.Tracef("direct touch handeler recv control data:%v", control_data)
-		if control_data.id == -1 { //在任何正常情况下 这里是拿不到ID=-1的控制包的因此可以直接丢弃
+		if control_data.id == -1 { //under normal conditions a control pack with ID=-1 never gets here, so it can be dropped
 			return
 		}
 		switch control_data.action {
 		case TouchActionRequire:
 			x, y := rotateAbsoluteXY(control_data.x, control_data.y)
 			last_id = control_data.id
-			major, pressure := hz_resolve_attrs(control_data, true)
-			require_init.Events[4].Value, require_init.Events[5].Value = major, pressure
-			require.Events[4].Value, require.Events[5].Value = major, pressure
+			major := hz_resolve_attrs(control_data, true)
+			require_init.Events[4].Value = major
+			require.Events[4].Value = major
 			if count += 1; count == 1 {
 				require_init.Events[0].Value = control_data.id
 				require_init.Events[1].Value = control_data.id
@@ -427,19 +425,19 @@ func handel_touch_using_uinput_touch() touch_control_func {
 			}
 		case TouchActionMove:
 			x, y := rotateAbsoluteXY(control_data.x, control_data.y)
-			major, pressure := hz_resolve_attrs(control_data, false)
+			major := hz_resolve_attrs(control_data, false)
 			if last_id != control_data.id {
 				last_id = control_data.id
 				switch_move.Events[0].Value = control_data.id
 				switch_move.Events[1].Value = x
 				switch_move.Events[2].Value = y
-				switch_move.Events[3].Value, switch_move.Events[4].Value = major, pressure
+				switch_move.Events[3].Value = major
 				unix.Write(unixFd, switch_move.data)
 
 			} else {
 				move.Events[0].Value = x
 				move.Events[1].Value = y
-				move.Events[2].Value, move.Events[3].Value = major, pressure
+				move.Events[2].Value = major
 				unix.Write(unixFd, move.data)
 			}
 		}

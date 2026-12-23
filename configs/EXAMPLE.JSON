@@ -37,11 +37,27 @@
             ]
         },
         "HUMANIZE": {
-            "ENABLE": true,
+            "ENABLED": true,
             "PROFILE": "competitive",
             "FLOOR": true,
             "HOLD": true,
             "MISCLICK": false,
+            "TOUCH_SIGNATURE": {
+                "PRESSURE_RAW": 1,
+                "TOUCH_MAJOR_RAMP_UP_MS": 50,
+                "TOUCH_MAJOR_RAMP_DOWN_MS": 40,
+                "TOUCH_MAJOR_FRAME_MS": 8,
+                "TOUCH_MAJOR_PEAK": {
+                    "CLICK": {"min": 9, "max": 15, "mean": 11},
+                    "PRESS": {"min": 12, "max": 15, "mean": 13},
+                    "WHEEL": {"min": 14, "max": 18, "mean": 15},
+                    "DRAG": {"min": 14, "max": 18, "mean": 15}
+                },
+                "TOUCH_MAJOR_HOLD_STDEV": 2.5,
+                "TOUCH_MAJOR_HOLD_STEP_MS": 24
+            },
+            "TAP_DURATION_MS": {"min": 50, "mean": 82, "max": 150, "sigma": 15},
+            "INTER_TAP_GAP_MS": {"min": 50, "p50": 183, "p95": 1651},
             "WHEEL": true,
             "DRIFT_SCALE": {
                 "CLICK": 1.0,

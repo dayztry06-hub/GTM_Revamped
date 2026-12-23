@@ -11,12 +11,12 @@ import (
 )
 
 func extractAPK(fileName string, destinationPath string) error {
-	// 读取嵌入的 APK 文件内容
+	// read the embedded APK file content
 	content, err := Asset(fileName)
 	if err != nil {
 		return err
 	}
-	// 将 APK 文件内容写入目标文件
+	// write the APK file content to the target file
 	err = ioutil.WriteFile(destinationPath, content, 0644)
 	if err != nil {
 		return err
@@ -26,17 +26,17 @@ func extractAPK(fileName string, destinationPath string) error {
 
 func startInputManager(displayID int) {
 	if err := extractAPK("inputManager.apk", "/data/local/tmp/inputManager.apk"); err != nil {
-		logger.Errorf("无法提取 APK 文件：%s\n", err)
+		logger.Errorf("cannot extract the APK file: %s\n", err)
 		return
 	}
 	cmd := exec.Command("app_process", ".", "com.genymobile.scrcpy.Server", strconv.Itoa(displayID))
 	cmd.Env = append(os.Environ(), "CLASSPATH=/data/local/tmp/inputManager.apk")
 	err := cmd.Start()
 	if err != nil {
-		logger.Errorf("无法启动InputManager：%s\n", err)
+		logger.Errorf("cannot start InputManager: %s\n", err)
 		os.Exit(1)
 	} else {
-		// logger.Info("InputManager已启动")
+		// logger.Info("InputManager started")
 	}
 }
 
@@ -48,7 +48,7 @@ func stopInputManager() {
 func handel_touch_using_input_manager(displayID int) touch_control_func {
 	unixAddr, err := net.ResolveUnixAddr("unix", "@uds_input_manager")
 	if err != nil {
-		logger.Errorf("创建Unix Domain Socket失败 : %s", err.Error())
+		logger.Errorf("failed to create Unix Domain Socket : %s", err.Error())
 		os.Exit(3)
 	}
 	unixListener, _ := net.ListenUnix("unix", unixAddr)

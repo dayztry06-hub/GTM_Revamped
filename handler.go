@@ -18,62 +18,62 @@ import (
 )
 
 type TouchHandler struct {
-	events                  chan *event_pack            //接收事件的channel
-	touch_control_func      touch_control_func          //发送触屏控制信号的channel
-	u_input                 chan *u_input_control_pack  //发送u_input控制信号的channel
-	map_on                  bool                        //映射模式开关
-	view_id                 int32                       //视角的触摸ID
-	wheel_id                int32                       //左摇杆的触摸ID
-	allocated_id            []bool                      //10个触摸点分配情况
-	config                  *simplejson.Json            //映射配置文件
-	joystickInfo            map[string]*simplejson.Json //所有摇杆配置文件 dev_name 为key
-	screen_x                int32                       //屏幕宽度
-	screen_y                int32                       //屏幕高度
+	events                  chan *event_pack            //channel that receives events
+	touch_control_func      touch_control_func          //channel that sends touch control signals
+	u_input                 chan *u_input_control_pack  //channel that sends u_input control signals
+	map_on                  bool                        //mapping mode switch
+	view_id                 int32                       //touch ID of the view control
+	wheel_id                int32                       //touch ID of the left stick
+	allocated_id            []bool                      //allocation state of the 10 touch points
+	config                  *simplejson.Json            //mapping config file
+	joystickInfo            map[string]*simplejson.Json //all joystick config files, keyed by dev_name
+	screen_x                int32                       //screen width
+	screen_y                int32                       //screen height
 	rel_screen_x            int32
 	rel_screen_y            int32
-	view_init_x             int32                //初始化视角映射的x坐标
-	view_init_y             int32                //初始化视角映射的y坐标
-	view_range              int32                //随机的范围
-	view_slide_range        int32                //滑动边界（缩放坐标系，相对视角中心）
-	view_slide_range_enable bool                 //滑动边界开关，关闭时以屏幕边界为外半径
-	view_handoff_delay      int                  //交接延迟ms，新旧触摸同时存在的时长
-	view_action_select      struct{ x, y int32 } //用户选择的视角映射点
-	view_release_pending    int32                //交接中待延迟释放的旧触摸id，-1表示无
-	view_current_x          int32                //当前视角映射的x坐标
-	view_current_y          int32                //当前视角映射的y坐标
-	view_speed_x            int32                //视角x方向的速度
-	view_speed_y            int32                //视角y方向的速度
+	view_init_x             int32                //initial x of the view mapping
+	view_init_y             int32                //initial y of the view mapping
+	view_range              int32                //random range
+	view_slide_range        int32                //swipe boundary (scaled coordinates, relative to the view center)
+	view_slide_range_enable bool                 //swipe boundary switch, when off the screen edge is the outer radius
+	view_handoff_delay      int                  //handover delay in ms, how long the old and new touch overlap
+	view_action_select      struct{ x, y int32 } //view mapping point chosen by the user
+	view_release_pending    int32                //old touch id waiting for its delayed release during a handover, -1 means none
+	view_current_x          int32                //current x of the view mapping
+	view_current_y          int32                //current y of the view mapping
+	view_speed_x            int32                //view speed along x
+	view_speed_y            int32                //view speed along y
 	rs_speed_x              float64
 	rs_speed_y              float64
-	wheel_init_x            int32 //初始化左摇杆映射的x坐标
-	wheel_init_y            int32 //初始化左摇杆映射的y坐标
-	wheel_range             int32 //左摇杆的x轴范围
+	wheel_init_x            int32 //initial x of the left stick mapping
+	wheel_init_y            int32 //initial y of the left stick mapping
+	wheel_range             int32 //x axis range of the left stick
 	wheel_wasd              []string
-	view_lock               sync.Mutex //视角控制相关的锁 用于自动释放和控制相关
-	wheel_lock              sync.Mutex //左摇杆控制相关的锁 用于自动释放和控制相关
+	view_lock               sync.Mutex //lock for view control, used by auto release and control
+	wheel_lock              sync.Mutex //lock for left stick control, used by auto release and control
 	touch_control_lock      sync.Mutex
-	auto_release_view_count int32    //自动释放计时器 有视角移动则重置 否则100ms加一 超过1s 自动释放
-	abs_last                sync.Map //abs值的上一次值 用于手柄
-	using_joystick_name     string   //当前正在使用的手柄 针对不同手柄死区不同 但程序支持同时插入多个手柄 因此会识别最进发送事件的手柄作为死区配置
-	ls_wheel_released       bool     //左摇杆滚轮释放
-	wasd_wheel_released     bool     //wasd滚轮释放 两个都释放时 轮盘才会释放
-	wheel_pos_last_x        int32    //wasd滚轮上一次的x坐标
-	wheel_pos_last_y        int32    //wasd滚轮上一次的y坐标
-	wasd_wheel_target_x     int32    //wasd当前目标位置x
-	wasd_wheel_target_y     int32    //wasd当前目标位置y
+	auto_release_view_count int32    //auto release timer, reset on view movement, otherwise +1 every 100ms, auto release after 1s
+	abs_last                sync.Map //previous abs value, used for gamepads
+	using_joystick_name     string   //gamepad currently in use. Dead zones differ per gamepad, but several can be plugged in at once, so the one that sent the latest event is used for the dead zone config
+	ls_wheel_released       bool     //left stick wheel released
+	wasd_wheel_released     bool     //wasd wheel released, the wheel is only released when both are released
+	wheel_pos_last_x        int32    //previous x of the wasd wheel
+	wheel_pos_last_y        int32    //previous y of the wasd wheel
+	wasd_wheel_target_x     int32    //current wasd target x
+	wasd_wheel_target_y     int32    //current wasd target y
 	wasd_up_down_statues    []bool
 	key_action_state_save   sync.Map
 	hz                      atomic.Pointer[hz_runtime] //humanizer, nil = off
 	BTN_SELECT_UP_DOWN      int32
 	// KEYBOARD_SWITCH_KEY_NAME  string
-	KEYBOARD_SWITCH_KEY_NAME_S map[string]bool //键盘切换映射的按键集合
+	KEYBOARD_SWITCH_KEY_NAME_S map[string]bool //key set that toggles the mapping from the keyboard
 	map_switch_signal          chan bool
 	map_temporary_off          bool
-	measure_sensitivity_mode   bool  //计算模式
-	total_move_x               int32 //视角总移动距离x
-	total_move_y               int32 //视角总移动距离y
-	wheel_shift_enable         bool  //启用shift轮盘
-	wheel_shift_switch_enable  bool  //shift轮盘切换 or 长按
+	measure_sensitivity_mode   bool  //calculation mode
+	total_move_x               int32 //total view movement x
+	total_move_y               int32 //total view movement y
+	wheel_shift_enable         bool  //shift wheel enabled
+	wheel_shift_switch_enable  bool  //shift wheel switch or long press
 	wheel_shift_range          int32
 	pm                         *PluginManager
 }
@@ -136,28 +136,37 @@ func rand_offset() int32 {
 // Called every ~4ms tick. Tune with the three constants below.
 const (
 	drift_theta = 0.015 // pull back to centre per tick (lower = slower, wider drift)
-	drift_sigma = 1.6   // random push per tick (higher = more movement)
-	drift_limit = 16.0   // hard clamp in px
+	drift_sigma = 0.17  // random push per tick, stationary sd = sigma/sqrt(2*theta) ~ 1 px
+	drift_limit = 2.5   // hard clamp in px
 )
 
 type thumb_drift struct {
 	x, y float64
 }
 
-func (d *thumb_drift) step() (int32, int32) {
-	d.x += -drift_theta*d.x + drift_sigma*rand.NormFloat64()
-	d.y += -drift_theta*d.y + drift_sigma*rand.NormFloat64()
-	if d.x > drift_limit {
-		d.x = drift_limit
-	} else if d.x < -drift_limit {
-		d.x = -drift_limit
-	}
-	if d.y > drift_limit {
-		d.y = drift_limit
-	} else if d.y < -drift_limit {
-		d.y = -drift_limit
-	}
+// step advances the drift one tick. scale is DRIFT_SCALE.WHEEL (1 = as tuned, 0 freezes it).
+func (d *thumb_drift) step(scale float64) (int32, int32) {
+	lim := drift_limit * scale
+	d.x += -drift_theta*d.x + scale*drift_sigma*rand.NormFloat64()
+	d.y += -drift_theta*d.y + scale*drift_sigma*rand.NormFloat64()
+	d.x = math.Max(-lim, math.Min(lim, d.x))
+	d.y = math.Max(-lim, math.Min(lim, d.y))
 	return int32(math.Round(d.x)), int32(math.Round(d.y))
+}
+
+// wheel_chain says whether the WASD wheel runs the thumb chain and how strong
+// its drift and spring noise are. Without the humanizer it is the stock chain
+// at scale 1; with it, HUMANIZE.WHEEL=false turns the chain off and
+// DRIFT_SCALE.WHEEL scales it.
+func (self *TouchHandler) wheel_chain() (bool, float64) {
+	rt := self.hz.Load()
+	if rt == nil {
+		return true, 1
+	}
+	if !rt.wheel {
+		return false, 0
+	}
+	return true, rt.eng.scale(hz_wheel)
 }
 
 func InitTouchHandler(
@@ -171,19 +180,19 @@ func InitTouchHandler(
 ) *TouchHandler {
 	rand.Seed(time.Now().UnixNano())
 
-	//检查mapperFilePath文件是否存在
+	//check that the mapperFilePath file exists
 	if _, err := os.Stat(mapperFilePath); os.IsNotExist(err) {
-		logger.Errorf("没有找到映射配置文件 : %s ", mapperFilePath)
+		logger.Errorf("mapping config file not found : %s ", mapperFilePath)
 		os.Exit(1)
 	} else {
-		logger.Infof("使用映射配置文件 : %s ", mapperFilePath)
+		logger.Infof("using mapping config file : %s ", mapperFilePath)
 	}
 
 	content, _ := ioutil.ReadFile(mapperFilePath)
 	config_json, _ := simplejson.NewJson(content)
 
 	joystickInfo := make(map[string]*simplejson.Json)
-	//插入远程遥控的手柄信息
+	//gamepad info of the remote controller
 	rjsJson := []byte(`{
     "DEADZONE": {
         "LS": [
@@ -300,7 +309,7 @@ func InitTouchHandler(
 	workingDir, _ := filepath.Split(abs)
 	joystickInfosDir := filepath.Join(workingDir, "joystickInfos")
 	if _, err := os.Stat(joystickInfosDir); os.IsNotExist(err) {
-		logger.Warnf("%s 文件夹不存在,没有载入任何手柄配置文件", joystickInfosDir)
+		logger.Warnf("%s folder does not exist, no gamepad config file loaded", joystickInfosDir)
 	} else {
 		files, _ := ioutil.ReadDir(joystickInfosDir)
 		for _, file := range files {
@@ -314,7 +323,7 @@ func InitTouchHandler(
 			content, _ := ioutil.ReadFile(filepath.Join(joystickInfosDir, file.Name()))
 			info, _ := simplejson.NewJson(content)
 			joystickInfo[file.Name()[:len(file.Name())-5]] = info
-			logger.Infof("手柄配置文件已载入 : %s", file.Name())
+			logger.Infof("gamepad config file loaded : %s", file.Name())
 		}
 	}
 
@@ -336,13 +345,13 @@ func InitTouchHandler(
 	global_screen_x = int32(screenSizeX)
 	global_screen_y = int32(screenSizeY)
 
-	// 更新外接屏幕缩放函数
+	// update the external screen scaling function
 	if global_external_screen_scale_enabled {
 		global_external_screen_scale_func = createScreenScaler(
 			int32(screenSizeX), int32(screenSizeY),
 			global_external_screen_x, global_external_screen_y,
 		)
-		logger.Infof("外接屏幕缩放已更新: 设备%dx%d -> 屏幕%dx%d", screenSizeX, screenSizeY, global_external_screen_x, global_external_screen_y)
+		logger.Infof("external screen scaling updated: device %dx%d -> screen %dx%d", screenSizeX, screenSizeY, global_external_screen_x, global_external_screen_y)
 	}
 
 	KEYBOARD_SWITCH_KEY_NAME_S := make(map[string]bool)
@@ -350,7 +359,7 @@ func InitTouchHandler(
 		if key != "" {
 			KEYBOARD_SWITCH_KEY_NAME_S[key] = true
 		} else {
-			logger.Warnf("映射配置文件中有空的键盘切换按键,请检查配置文件")
+			logger.Warnf("the mapping config has an empty keyboard toggle key, check the config file")
 		}
 	}
 	if pm != nil {
@@ -376,7 +385,7 @@ func InitTouchHandler(
 		view_id:            -1,
 		wheel_id:           -1,
 		allocated_id:       make([]bool, 12),
-		// ^^^ 是可以创建超过12个的 只是不显示白点罢了
+		// ^^^ more than 12 can be created, the white dots are just not shown
 		config:             config_json,
 		joystickInfo:       joystickInfo,
 		screen_x:           int32(screenSizeX),
@@ -420,7 +429,7 @@ func InitTouchHandler(
 		wheel_pos_last_y:        int32(config_json.Get("WHEEL").Get("POS").GetIndex(1).MustFloat64() * float64(screenSizeY)),
 		wasd_wheel_target_x:     int32(config_json.Get("WHEEL").Get("POS").GetIndex(0).MustFloat64() * float64(screenSizeX)),
 		wasd_wheel_target_y:     int32(config_json.Get("WHEEL").Get("POS").GetIndex(1).MustFloat64() * float64(screenSizeY)),
-		wasd_up_down_statues:    make([]bool, 5), //放置wasd的状态与shift启用下，shift的状态
+		wasd_up_down_statues:    make([]bool, 5), //wasd state, and the shift state while shift is enabled
 		key_action_state_save:   sync.Map{},
 		BTN_SELECT_UP_DOWN:      0,
 		// KEYBOARD_SWITCH_KEY_NAME:  config_json.Get("MOUSE").Get("SWITCH_KEY").MustString(),
@@ -433,11 +442,11 @@ func InitTouchHandler(
 		wheel_shift_range:          int32(config_json.Get("WHEEL").Get("SHIFT_RANGE").MustFloat64() * float64(screenSizeX)),
 		pm:                         pm,
 	}
-	th.hz_configure(config_json)
+	th.hz_configure(config_json, mapperFilePath)
 	return th
 }
 
-// 交接延迟（新旧触摸重叠时长），配置缺失或<=0时回退默认7ms（约覆盖120Hz一帧）
+// handover delay (overlap of old and new touch), falls back to the default 7ms (about one 120Hz frame) when missing or <=0
 func getViewHandoffDelay(config_json *simplejson.Json) int {
 	d := config_json.Get("MOUSE").Get("HANDOFF_DELAY").MustInt()
 	if d <= 0 {
@@ -451,10 +460,10 @@ func (self *TouchHandler) reloadConfigure(mapperFilePath string) {
 		self.switch_map_mode()
 	}
 	if _, err := os.Stat(mapperFilePath); os.IsNotExist(err) {
-		logger.Errorf("没有找到映射配置文件 : %s ", mapperFilePath)
+		logger.Errorf("mapping config file not found : %s ", mapperFilePath)
 		os.Exit(1)
 	} else {
-		logger.Infof("使用映射配置文件 : %s ", mapperFilePath)
+		logger.Infof("using mapping config file : %s ", mapperFilePath)
 	}
 	content, _ := ioutil.ReadFile(mapperFilePath)
 	config_json, _ := simplejson.NewJson(content)
@@ -463,13 +472,13 @@ func (self *TouchHandler) reloadConfigure(mapperFilePath string) {
 	global_screen_x = int32(screenSizeX)
 	global_screen_y = int32(screenSizeY)
 
-	// 更新外接屏幕缩放函数
+	// update the external screen scaling function
 	if global_external_screen_scale_enabled {
 		global_external_screen_scale_func = createScreenScaler(
 			int32(screenSizeX), int32(screenSizeY),
 			global_external_screen_x, global_external_screen_y,
 		)
-		logger.Infof("外接屏幕缩放已更新: 设备%dx%d -> 屏幕%dx%d", screenSizeX, screenSizeY, global_external_screen_x, global_external_screen_y)
+		logger.Infof("external screen scaling updated: device %dx%d -> screen %dx%d", screenSizeX, screenSizeY, global_external_screen_x, global_external_screen_y)
 	}
 
 	self.config = config_json
@@ -483,7 +492,7 @@ func (self *TouchHandler) reloadConfigure(mapperFilePath string) {
 	self.view_slide_range = int32(config_json.Get("MOUSE").Get("SLIDE_RANGE").MustFloat64() * 0x7ffffffe)
 	self.view_slide_range_enable = config_json.Get("MOUSE").Get("SLIDE_RANGE_ENABLE").MustBool()
 	self.view_handoff_delay = getViewHandoffDelay(config_json)
-	self.hz_configure(config_json)
+	self.hz_configure(config_json, mapperFilePath)
 	self.view_current_x = int32(config_json.Get("MOUSE").Get("POS").GetIndex(0).MustFloat64() * float64(screenSizeX))
 	self.view_current_y = int32(config_json.Get("MOUSE").Get("POS").GetIndex(1).MustFloat64() * float64(screenSizeY))
 	self.view_speed_x = int32(config_json.Get("MOUSE").Get("SPEED").GetIndex(0).MustFloat64() * 0x7ffffffe / float64(screenSizeX))
@@ -509,7 +518,7 @@ func (self *TouchHandler) reloadConfigure(mapperFilePath string) {
 		if key != "" {
 			self.KEYBOARD_SWITCH_KEY_NAME_S[key] = true
 		} else {
-			logger.Warnf("映射配置文件中有空的键盘切换按键,请检查配置文件")
+			logger.Warnf("the mapping config has an empty keyboard toggle key, check the config file")
 		}
 	}
 
@@ -632,7 +641,7 @@ func (self *TouchHandler) getViewStartPos() (int32, int32) {
 	}
 }
 
-func (self *TouchHandler) handel_view_move(offset_x int32, offset_y int32) { //视角移动
+func (self *TouchHandler) handel_view_move(offset_x int32, offset_y int32) { //view movement
 	if view_blocked() { return }
 	self.view_lock.Lock()
 	defer self.view_lock.Unlock()
@@ -649,19 +658,19 @@ func (self *TouchHandler) handel_view_move(offset_x int32, offset_y int32) { //�
 	}
 	self.view_current_x += offset_x * self.view_speed_x
 	self.view_current_y += offset_y * self.view_speed_y
-	// 滑动边界判断（仅常规视角滑动时生效）
+	// swipe boundary check (only for regular view swiping)
 	slide_out := false
 	if self.view_action_select.x == -1 && self.view_action_select.y == -1 {
 		if self.view_slide_range_enable && self.view_slide_range > 0 {
-			// 开启外半径：相对视角中心的正方形区域
+			// outer radius on: square area around the view center
 			init_sx, init_sy := self.get_scaled_pos(self.view_init_x, self.view_init_y)
 			slide_out = self.view_current_x < init_sx-self.view_slide_range || self.view_current_x > init_sx+self.view_slide_range ||
 				self.view_current_y < init_sy-self.view_slide_range || self.view_current_y > init_sy+self.view_slide_range
 		}
-		// 关闭外半径：以屏幕边界为界，由下方 <0 检查兜底（缩放坐标全屏域0~0x7ffffffe，int32溢出即触界）
+		// outer radius off: the screen edge is the limit, with a <0 fallback check below (scaled coordinates cover 0~0x7ffffffe, int32 overflow means the edge was hit)
 	}
-	if slide_out || self.view_current_x < 0 || self.view_current_y < 0 { //超出滑动边界或屏幕边界（缩放坐标溢出），回到中间重新选点
-		// 新触摸立即注册（内半径随机落点），旧触摸延迟5~10ms释放，保持触摸连续无断触
+	if slide_out || self.view_current_x < 0 || self.view_current_y < 0 { //beyond the swipe boundary or the screen edge (scaled coordinate overflow), go back to the middle and pick a new point
+		// new touch is registered at once (random point inside the inner radius), the old touch is released 5~10ms later, so the touch stays continuous without a gap
 		self.view_current_x, self.view_current_y = self.getViewStartPos()
 		tmp_view_id := self.touch_require(self.view_current_x, self.view_current_y, false)
 		old_view_id := self.view_id
@@ -669,14 +678,14 @@ func (self *TouchHandler) handel_view_move(offset_x int32, offset_y int32) { //�
 		self.view_current_x += offset_x * self.view_speed_x
 		self.view_current_y += offset_y * self.view_speed_y
 		self.touch_move(tmp_view_id, self.view_current_x, self.view_current_y, false)
-		// 若上一次交接的旧触摸尚未释放（极端连续越界），先补释放
+		// if the old touch of the previous handover is still not released (extreme consecutive overflow), release it first
 		if self.view_release_pending != -1 {
 			self.touch_release(self.view_release_pending)
 			self.view_release_pending = -1
 		}
 		self.view_release_pending = old_view_id
 		go (func() {
-			time.Sleep(time.Duration(self.view_handoff_delay) * time.Millisecond) //交接延迟，新旧触摸重叠时长，防止断触
+			time.Sleep(time.Duration(self.view_handoff_delay) * time.Millisecond) //handover delay, how long the old and new touch overlap, prevents a broken touch
 			self.view_lock.Lock()
 			defer self.view_lock.Unlock()
 			if self.view_release_pending == old_view_id {
@@ -690,7 +699,7 @@ func (self *TouchHandler) handel_view_move(offset_x int32, offset_y int32) { //�
 
 }
 
-func (self *TouchHandler) auto_handel_view_release(timeout int) { //视角释放
+func (self *TouchHandler) auto_handel_view_release(timeout int) { //view release
 	if timeout == 0 {
 		return
 	} else {
@@ -702,7 +711,7 @@ func (self *TouchHandler) auto_handel_view_release(timeout int) { //视角释放
 				self.view_lock.Lock()
 				if self.view_id != -1 && self.view_action_select.x == -1 && self.view_action_select.y == -1 {
 					self.auto_release_view_count += 1
-					if self.auto_release_view_count > int32(timeout/50) { //200ms不动 则释放
+					if self.auto_release_view_count > int32(timeout/50) { //released after 200ms without movement
 						self.auto_release_view_count = 0
 						self.view_id = self.touch_release(self.view_id)
 					}
@@ -716,12 +725,12 @@ func (self *TouchHandler) auto_handel_view_release(timeout int) { //视角释放
 
 func (self *TouchHandler) handel_wheel_action(action int8, abs_x int32, abs_y int32) {
 	self.wheel_lock.Lock()
-	if action == Wheel_action_release { //释放
+	if action == Wheel_action_release { //release
 		if self.wheel_id != -1 {
 			self.wheel_id = self.touch_release(self.wheel_id)
 		}
-	} else if action == Wheel_action_move { //移动
-		if self.wheel_id == -1 { //如果在移动之前没有按下
+	} else if action == Wheel_action_move { //move
+		if self.wheel_id == -1 { //if there was no press before the move
 			self.wheel_id = self.touch_require(self.wheel_init_x, self.wheel_init_y, true)
 		}
 		self.touch_move(self.wheel_id, abs_x, abs_y, true)
@@ -729,7 +738,7 @@ func (self *TouchHandler) handel_wheel_action(action int8, abs_x int32, abs_y in
 	self.wheel_lock.Unlock()
 }
 
-func (self *TouchHandler) get_wasd_now_target() (int32, int32, int32, int32) { //根据wasd当前状态 获取wasd滚轮的目标位置
+func (self *TouchHandler) get_wasd_now_target() (int32, int32, int32, int32) { //get the wasd wheel target position from the current wasd state
 	var x int32 = 0
 	var y int32 = 0
 	if self.wasd_up_down_statues[0] {
@@ -774,51 +783,37 @@ func update_wheel_xy(last_x, last_y, target_x, target_y int32) (int32, int32) {
 	}
 }
 
-func (self *TouchHandler) loop_handel_wasd_wheel() { //循环处理wasd映射轮盘并控制释放
+func (self *TouchHandler) loop_handel_wasd_wheel() { //loop that handles the wasd mapped wheel and controls its release
 	var drift thumb_drift
 	var shape thumb_shape
 	var spring thumb_spring
-	var hz_drift *hz_drift2 // calm wheel drift of the current hold, nil while released
-	var hz_t0 time.Time
-	var hz_sent_x, hz_sent_y float64
-	var hz_sent_pos [2]int32
-	hz_sent := false
 	for {
 		select {
 		case <-global_close_signal:
 			return
 		default:
-			wasd_wheel_target_x, wasd_wheel_target_y, wheel_asix_x, wheel_asix_y := self.get_wasd_now_target() //获取目标位置
-			hz_rt := self.hz.Load()
-			hz_wheel := hz_rt != nil && hz_rt.wheel && self.pm == nil
-			if !hz_wheel {
+			wasd_wheel_target_x, wasd_wheel_target_y, wheel_asix_x, wheel_asix_y := self.get_wasd_now_target() //get target position
+			chain, wscale := self.wheel_chain() // thumb_shape -> thumb_drift -> thumb_spring, amplitudes follow DRIFT_SCALE.WHEEL
+			if chain {
 				wasd_wheel_target_x, wasd_wheel_target_y = shape.apply(self.wheel_init_x, self.wheel_init_y, wasd_wheel_target_x, wasd_wheel_target_y)
 			}
 			if wheel_asix_x == 0 && wheel_asix_y == 0 {
-				self.wasd_wheel_released = true //如果wasd目标位置 等于 wasd轮盘初始位置 则认为轮盘释放
+				self.wasd_wheel_released = true //if the wasd target equals the wasd wheel start position the wheel counts as released
 				spring.reset()
-				hz_drift, hz_sent = nil, false
 				self.wheel_pos_last_x = self.wheel_init_x + rand_offset()
 				self.wheel_pos_last_y = self.wheel_init_y + rand_offset()
 			} else {
 				self.wasd_wheel_released = false
-				if hz_wheel {
-					// calm profile: the planted thumb stays on the target, only the slow bounded drift moves it
-					self.wheel_pos_last_x, self.wheel_pos_last_y = update_wheel_xy(self.wheel_pos_last_x, self.wheel_pos_last_y, wasd_wheel_target_x, wasd_wheel_target_y)
-					if hz_drift == nil {
-						hz_drift, hz_t0 = hz_rt.eng.new_wheel_drift(), time.Now()
-					}
-					ox, oy := hz_drift.at(float64(time.Since(hz_t0)) / 1e6)
-					pos := [2]int32{self.wheel_pos_last_x, self.wheel_pos_last_y}
-					if !hz_sent || pos != hz_sent_pos || math.Abs(ox-hz_sent_x)+math.Abs(oy-hz_sent_y) >= 0.03 {
-						self.handel_wheel_move_f(float64(pos[0])+ox, float64(pos[1])+oy)
-						hz_sent, hz_sent_pos, hz_sent_x, hz_sent_y = true, pos, ox, oy
-					}
-				} else if self.pm == nil {
+				if self.pm == nil {
 					if self.wheel_pos_last_x != wasd_wheel_target_x || self.wheel_pos_last_y != wasd_wheel_target_y {
 						self.wheel_pos_last_x, self.wheel_pos_last_y = update_wheel_xy(self.wheel_pos_last_x, self.wheel_pos_last_y, wasd_wheel_target_x, wasd_wheel_target_y)
-						dx, dy := drift.step()
-						px, py := spring.follow(self.wheel_pos_last_x+dx, self.wheel_pos_last_y+dy); self.handel_wheel_action(Wheel_action_move, px, py)
+						if chain {
+							dx, dy := drift.step(wscale)
+							px, py := spring.follow(self.wheel_pos_last_x+dx, self.wheel_pos_last_y+dy, wscale)
+							self.handel_wheel_action(Wheel_action_move, px, py)
+						} else {
+							self.handel_wheel_action(Wheel_action_move, self.wheel_pos_last_x, self.wheel_pos_last_y)
+						}
 						// self.handel_wheel_action(Wheel_action_move, self.wasd_wheel_last_x, self.wasd_wheel_last_y)
 					}
 				} else {
@@ -845,7 +840,7 @@ func (self *TouchHandler) loop_handel_wasd_wheel() { //循环处理wasd映射轮
 				}
 			}
 			if self.wheel_id != -1 && self.wasd_wheel_released && self.ls_wheel_released {
-				self.handel_wheel_action(Wheel_action_release, -1, -1) //wheel当前按下 且两个标记都释放 则释放
+				self.handel_wheel_action(Wheel_action_release, -1, -1) //wheel is currently down and both flags are released, so release it
 			}
 			time.Sleep(time.Duration(4) * time.Millisecond)
 		}
@@ -881,9 +876,9 @@ func (self *TouchHandler) handel_rel_event(x int32, y int32, HWhell int32, Wheel
 	if Wheel != 0 {
 		if self.map_on && !self.map_temporary_off {
 			if Wheel > 0 {
-				go self.quick_click("REL_WHEEL_UP") //纵向滚轮向上
+				go self.quick_click("REL_WHEEL_UP") //vertical wheel up
 			} else if Wheel < 0 {
-				go self.quick_click("REL_WHEEL_DOWN") //纵向滚轮向下
+				go self.quick_click("REL_WHEEL_DOWN") //vertical wheel down
 			}
 		} else {
 			self.u_input_control(UInput_mouse_wheel, REL_WHEEL, Wheel)
@@ -894,29 +889,29 @@ func (self *TouchHandler) handel_rel_event(x int32, y int32, HWhell int32, Wheel
 func (self *TouchHandler) execute_key_action(start time.Time, key_name string, up_down int32) {
 	action, exist := self.config.Get("KEY_MAPS").CheckGet(key_name)
 	if !exist {
-		logger.Debugf("key[%s]\t无触屏映射", key_name)
+		logger.Debugf("key[%s]\tno touch mapping", key_name)
 		return
 	}
 	state, contains := self.key_action_state_save.Load(key_name)
 	// if (up_down == UP && !contains) || (up_down == DOWN && contains) {
-	// 	logger.Errorf("key[%s]%s\t状态异常，忽略此次事件", key_name, UDF[up_down])
+	// 	logger.Errorf("key[%s]%s\tstate abnormal, dropping event", key_name, UDF[up_down])
 	// 	return
 	// }
 
 	action_type := action.Get("TYPE").MustString()
 	if key_name == "REL_WHEEL_DOWN" || key_name == "REL_WHEEL_UP" || key_name == "REL_HWHEEL_DOWN" || key_name == "REL_HWHEEL_UP" {
 		if action_type == "PRESS" || action_type == "AUTO_FIRE" || action_type == "MULT_PRESS" {
-			logger.Errorf("鼠标滚轮无法使用动作类型:%v", action_type) //二次保证
+			logger.Errorf("mouse wheel cannot use action type:%v", action_type) //second guarantee
 			return
 		}
 	}
 	defer logger.Debugf("key[%s]%s\t%v\t%v", key_name, UDF[up_down], action, time.Since(start))
 	switch action_type {
-	case "PRESS": //按键的按下与释放直接映射为触屏的按下与释放
+	case "PRESS": //key down and up map straight to touchscreen down and up
 		switch up_down {
 		case DOWN:
 			if contains {
-				logger.Errorf("key[%s]%s\t状态异常，忽略此次事件", key_name, UDF[up_down])
+				logger.Errorf("key[%s]%s\tstate abnormal, dropping event", key_name, UDF[up_down])
 				return
 			}
 			x := int32(action.Get("POS").GetIndex(0).MustFloat64()*float64(self.rel_screen_x)) + rand_offset()
@@ -928,7 +923,7 @@ func (self *TouchHandler) execute_key_action(start time.Time, key_name string, u
 			tid := self.touch_require(x, y, true)
 			self.key_action_state_save.Store(key_name, tid)
 			go (func() {
-				// 长按抖动：按住期间持续随机微移触摸点，避免长时间静止被识别为挂机
+				// long press jitter: keep nudging the touch point randomly while held, so a long still touch is not taken for idling
 				for {
 					time.Sleep(time.Duration(15) * time.Millisecond)
 					saved, ok := self.key_action_state_save.Load(key_name)
@@ -940,7 +935,7 @@ func (self *TouchHandler) execute_key_action(start time.Time, key_name string, u
 			})()
 		case UP:
 			if !contains {
-				logger.Errorf("key[%s]%s\t状态异常，忽略此次事件", key_name, UDF[up_down])
+				logger.Errorf("key[%s]%s\tstate abnormal, dropping event", key_name, UDF[up_down])
 				return
 			}
 			if hd, ok := state.(*hz_held); ok {
@@ -952,7 +947,7 @@ func (self *TouchHandler) execute_key_action(start time.Time, key_name string, u
 			self.touch_release(tid)
 			self.key_action_state_save.Delete(key_name)
 		}
-	case "CLICK": //仅在按下的时候执行一次 不保存状态所以不响应down 也不会有down到这里
+	case "CLICK": //runs once on press only, no state is saved so down is not answered and no down arrives here
 		if up_down == DOWN {
 			go (func() {
 				x := int32(action.Get("POS").GetIndex(0).MustFloat64()*float64(self.rel_screen_x)) + rand_offset()
@@ -965,11 +960,11 @@ func (self *TouchHandler) execute_key_action(start time.Time, key_name string, u
 			})()
 		}
 
-	case "AUTO_FIRE": //连发 按下开始 松开结束 按照设置的间隔 持续点击
+	case "AUTO_FIRE": //auto fire: starts on press, stops on release, keeps tapping at the configured interval
 		switch up_down {
 		case DOWN:
 			if contains {
-				logger.Errorf("key[%s]%s\t状态异常，忽略此次事件", key_name, UDF[up_down])
+				logger.Errorf("key[%s]%s\tstate abnormal, dropping event", key_name, UDF[up_down])
 				return
 			}
 			x := int32(action.Get("POS").GetIndex(0).MustFloat64() * float64(self.rel_screen_x))
@@ -997,17 +992,17 @@ func (self *TouchHandler) execute_key_action(start time.Time, key_name string, u
 			})()
 		case UP:
 			if !contains {
-				logger.Errorf("key[%s]%s\t状态异常，忽略此次事件", key_name, UDF[up_down])
+				logger.Errorf("key[%s]%s\tstate abnormal, dropping event", key_name, UDF[up_down])
 				return
 			}
 			self.key_action_state_save.Store(key_name, false)
 		}
 
-	case "MULT_PRESS": //多点触摸 按照顺序按下 松开再反向松开 实现类似一键开镜开火
+	case "MULT_PRESS": //multi touch: press in order, release then release in reverse order, gives a one key scope and fire
 		switch up_down {
 		case DOWN:
 			if contains {
-				logger.Errorf("key[%s]%s\t状态异常，忽略此次事件", key_name, UDF[up_down])
+				logger.Errorf("key[%s]%s\tstate abnormal, dropping event", key_name, UDF[up_down])
 				return
 			}
 			tid_save := make([]int32, 0)
@@ -1036,7 +1031,7 @@ func (self *TouchHandler) execute_key_action(start time.Time, key_name string, u
 					y := int32(action.Get("POS_S").GetIndex(i).GetIndex(1).MustFloat64()*float64(self.rel_screen_y)) + rand_offset()
 					tid := self.touch_require(x, y, true)
 					tid_save = append(tid_save, tid)
-					time.Sleep(time.Duration(8) * time.Millisecond) // 间隔8ms 是否需要延迟有待验证
+					time.Sleep(time.Duration(8) * time.Millisecond) // 8ms interval, whether a delay is needed is still to be verified
 				}
 				<-release_signal
 				self.key_action_state_save.Delete(key_name)
@@ -1047,17 +1042,17 @@ func (self *TouchHandler) execute_key_action(start time.Time, key_name string, u
 			})()
 		case UP:
 			if !contains {
-				logger.Errorf("key[%s]%s\t状态异常，忽略此次事件", key_name, UDF[up_down])
+				logger.Errorf("key[%s]%s\tstate abnormal, dropping event", key_name, UDF[up_down])
 				return
 			}
 			state.(chan bool) <- true
-			//按下立即创建channel 并保存状态
-			//松开拿到的channel 并发送信号
-			//同时立即删除状态
-			//即按下立即执行并等待释放,此过程中不响应按下但是可以响应多次松开 //缓冲区大小
-			//而再松开后释放触摸过程中便可以再次响应按下
+			//create the channel on press and save the state
+			//on release take the channel and send the signal
+			//and delete the state at once
+			//i.e. runs on press and waits for the release, press is ignored during this but several releases are answered //buffer size
+			//after release the touch is let go, and a new press can be answered again
 		}
-	case "DRAG": //只响应一次按下  可同时多次触发
+	case "DRAG": //answers one press only, can be triggered several times at once
 		if up_down == DOWN {
 			go (func() {
 				pos_len := len(action.Get("POS_S").MustArray())
@@ -1090,11 +1085,11 @@ func (self *TouchHandler) execute_key_action(start time.Time, key_name string, u
 				self.touch_release(tid)
 			})()
 		}
-	case "WHEEL": //轮盘打药或者小眼睛视野
+	case "WHEEL": //wheel heal or small eye view
 		switch up_down {
 		case DOWN:
 			if contains {
-				logger.Errorf("key[%s]%s\t状态异常，忽略此次事件", key_name, UDF[up_down])
+				logger.Errorf("key[%s]%s\tstate abnormal, dropping event", key_name, UDF[up_down])
 				return
 			}
 			x := int32(action.Get("POS").GetIndex(0).MustFloat64()*float64(self.rel_screen_x)) + rand_offset()
@@ -1108,7 +1103,7 @@ func (self *TouchHandler) execute_key_action(start time.Time, key_name string, u
 			self.view_lock.Unlock()
 		case UP:
 			if !contains {
-				logger.Errorf("key[%s]%s\t状态异常，忽略此次事件", key_name, UDF[up_down])
+				logger.Errorf("key[%s]%s\tstate abnormal, dropping event", key_name, UDF[up_down])
 				return
 			}
 			self.key_action_state_save.Delete(key_name)
@@ -1121,7 +1116,7 @@ func (self *TouchHandler) execute_key_action(start time.Time, key_name string, u
 			self.view_lock.Unlock()
 		}
 	case "SMART_TOGGLE":
-		separat := action.Get("SEPARAT").MustBool() //双击在一次按下抬起完成 还是一次按键对应一个点
+		separat := action.Get("SEPARAT").MustBool() //whether a double click is one down and up, or one key press per point
 		release_mouse := action.Get("RELEASE_MOUSE").MustBool()
 		execTouch := action.Get("TOUCH").MustBool()
 		resume_delay := action.Get("RESUME_DELAY").MustInt(300)
@@ -1129,7 +1124,7 @@ func (self *TouchHandler) execute_key_action(start time.Time, key_name string, u
 		y_start := int32(action.Get("POS_S").GetIndex(0).GetIndex(1).MustFloat64()*float64(self.rel_screen_y)) + rand_offset()
 		x_end := int32(action.Get("POS_S").GetIndex(1).GetIndex(0).MustFloat64()*float64(self.rel_screen_x)) + rand_offset()
 		y_end := int32(action.Get("POS_S").GetIndex(1).GetIndex(1).MustFloat64()*float64(self.rel_screen_y)) + rand_offset()
-		if separat { //整个过程需要两次按键点击完成
+		if separat { //the whole process takes two key clicks
 			if up_down == DOWN {
 				if !contains {
 					self.key_action_state_save.Store(key_name, true)
@@ -1153,7 +1148,7 @@ func (self *TouchHandler) execute_key_action(start time.Time, key_name string, u
 					})()
 				}
 			}
-		} else { //整个过程在一个按键的按下抬起中完成
+		} else { //the whole process happens inside one key down and up
 			if up_down == DOWN {
 				go (func() {
 					if release_mouse {
@@ -1179,26 +1174,26 @@ func (self *TouchHandler) execute_key_action(start time.Time, key_name string, u
 
 func (self *TouchHandler) switch_map_mode() {
 	self.total_move_x = 0
-	self.total_move_y = 0                           //总移动距离清零
-	self.view_id = self.touch_release(self.view_id) //视角id释放
+	self.total_move_y = 0                           //total movement reset to zero
+	self.view_id = self.touch_release(self.view_id) //view id release
 	self.key_action_state_save.Range(func(key, value interface{}) bool {
 		self.execute_key_action(time.Now(), key.(string), UP)
-		logger.Infof("已释放key:%s", key.(string))
+		logger.Infof("released key:%s", key.(string))
 		return true
 	})
-	self.map_on = !self.map_on            //切换
-	self.map_switch_signal <- self.map_on //发送信号到v_mouse切换显示
+	self.map_on = !self.map_on            //toggle
+	self.map_switch_signal <- self.map_on //send a signal to v_mouse to toggle the display
 	if self.map_on {
-		logger.Info("映射[on]")
+		logger.Info("mapping [on]")
 	} else {
-		logger.Info("映射[off]")
+		logger.Info("mapping [off]")
 	}
 }
 
 func (self *TouchHandler) handel_key_up_down(key_name string, up_down int32, dev_name string) {
 	if key_name == "" {
 		return
-	} // 不处理未知按键
+	} // unknown keys are not handled
 	if key_name == "BTN_SELECT" {
 		self.BTN_SELECT_UP_DOWN = up_down
 	}
@@ -1207,7 +1202,7 @@ func (self *TouchHandler) handel_key_up_down(key_name string, up_down int32, dev
 			self.switch_map_mode()
 			return
 		}
-	} // 手柄切换映射 组合键 先按下select，再按下rs切换映射模式
+	} // gamepad mapping toggle combo: press select first, then rs to switch the mapping mode
 
 	if self.KEYBOARD_SWITCH_KEY_NAME_S[key_name] {
 		if up_down == UP {
@@ -1232,11 +1227,11 @@ func (self *TouchHandler) handel_key_up_down(key_name string, up_down int32, dev
 				}
 			}
 			if self.wheel_shift_enable && key_name == "KEY_LEFTSHIFT" {
-				if self.wheel_shift_switch_enable { //切换模式
+				if self.wheel_shift_switch_enable { //switch mode
 					if up_down == DOWN {
 						self.wasd_up_down_statues[4] = !self.wasd_up_down_statues[4]
 					}
-				} else { //长按模式
+				} else { //long press mode
 					if up_down == DOWN {
 						self.wasd_up_down_statues[4] = true
 					} else if up_down == UP {
@@ -1265,16 +1260,16 @@ func (self *TouchHandler) handel_key_up_down(key_name string, up_down int32, dev
 		}
 	} else {
 		if jsconfig, exist := self.joystickInfo[dev_name]; exist {
-			//如果是手柄 则检查是否设置了键盘映射
+			//if it is a gamepad, check whether a keyboard mapping is set
 			if joystick_btn_map_key_name, ok := jsconfig.Get("MAP_KEYBOARD").CheckGet(key_name); ok {
-				//有则映射到普通按键
+				//if there is one, map to a normal key
 				self.handel_key_up_down(joystick_btn_map_key_name.MustString(), up_down, dev_name+"_joystick_mapped")
 			} else {
-				logger.Debugf("joyStick[%s]\tkey[%s]\t无键盘映射", dev_name, key_name)
+				logger.Debugf("joyStick[%s]\tkey[%s]\tno keyboard mapping", dev_name, key_name)
 			}
 		} else {
 			if code, exist := friendly_name_2_keycode[key_name]; exist {
-				//是合法按键 则输出
+				//if it is a valid key, output it
 				self.u_input_control(UInput_key_event, int32(code), int32(up_down))
 			}
 		}
@@ -1288,7 +1283,7 @@ func (self *TouchHandler) handel_key_events(events []*evdev.Event, dev_type dev_
 			if key_name, ok := jsconfig.Get("BTN").CheckGet(strconv.Itoa(int(event.Code))); ok {
 				self.handel_key_up_down(key_name.MustString(), event.Value, dev_name)
 			} else {
-				logger.Debugf("joyStick[%s]\t%d\t未知键码", dev_name, event.Code)
+				logger.Debugf("joyStick[%s]\t%d\tunknown key code", dev_name, event.Code)
 			}
 		}
 	} else {
@@ -1353,14 +1348,14 @@ func (self *TouchHandler) handel_abs_events(events []*evdev.Event, dev_type dev_
 						}
 					}
 					self.abs_last.Store(name, formatted_value)
-				} else { //必定摇杆
+				} else { //must be a stick
 					if self.using_joystick_name != dev_name {
 						self.using_joystick_name = dev_name
 					}
 					// self.abs_last_set(name, formatted_value)
 					self.abs_last.Store(name, formatted_value)
-					//右摇杆控制视角 只需修改值 有单独线程去处理
-					//左摇杆控制轮盘 且与WASD可同时工作 在这里处理
+					//right stick controls the view, only the value is changed here, a separate thread handles it
+					//left stick controls the wheel and works together with WASD, handled here
 					if (name == "LS_X" || name == "LS_Y") && self.map_on {
 						ls_x, ls_y := self.getStick("LS")
 						if ls_x == 0.5 && ls_y == 0.5 {
@@ -1373,7 +1368,7 @@ func (self *TouchHandler) handel_abs_events(events []*evdev.Event, dev_type dev_
 							if self.wheel_shift_enable {
 								wheel_range = self.wheel_shift_range
 							}
-							ls_target_x = self.wheel_init_x + int32(float64(wheel_range)*2*(ls_x-0.5)) //注意这里的X和Y是相反的
+							ls_target_x = self.wheel_init_x + int32(float64(wheel_range)*2*(ls_x-0.5)) //note that X and Y are swapped here
 							ls_target_y = self.wheel_init_y + int32(float64(wheel_range)*2*(ls_y-0.5))
 							LS_MOVED = true
 						}
@@ -1383,20 +1378,20 @@ func (self *TouchHandler) handel_abs_events(events []*evdev.Event, dev_type dev_
 				logger.Warnf("%v config not found", dev_name)
 			}
 		} else if dev_type == type_motion_sensors {
-			// 手持手柄水平放置桌面上，USB-c口水平向前
-			// 向左为x正
-			// 向下为y正
-			// 向前为z正
+			// gamepad lying flat on the desk, USB-C port pointing forward
+			// left is x positive
+			// down is y positive
+			// forward is z positive
 
-			//陀螺仪 重力加速度在每个方向上的分量，可判断手柄在三位空间的姿态
-			// AbsoluteX 重力在x轴的分量
-			// AbsoluteY 重力在y轴的分量
-			// AbsoluteZ 重力在z轴的分量
+			//gyroscope: gravity components on each axis, tells the gamepad pose in 3D space
+			// AbsoluteX gravity component on the x axis
+			// AbsoluteY gravity component on the y axis
+			// AbsoluteZ gravity component on the z axis
 
-			//角速度 左手定则：握住对应的轴，拇指指向轴正方向，手柄沿握拳的方向旋转为正
-			// AbsoluteRX 俯仰角 向左为x正
-			// AbsoluteRY 偏航角 向下为y正
-			// AbsoluteRZ 滚转角 向前为z正
+			//angular velocity, left hand rule: grip the axis with the thumb along the positive direction, rotation along the curled fingers is positive
+			// AbsoluteRX pitch, left is x positive
+			// AbsoluteRY yaw, down is y positive
+			// AbsoluteRZ roll, forward is z positive
 
 			// testType := uint16(evdev.AbsoluteX)
 			// if event.Code == testType {
@@ -1413,7 +1408,7 @@ func (self *TouchHandler) handel_abs_events(events []*evdev.Event, dev_type dev_
 }
 
 func (self *TouchHandler) mix_touch(touch_events chan *event_pack) {
-	id_2_vid := make([]int32, 10) //硬件ID到虚拟ID的映射
+	id_2_vid := make([]int32, 10) //mapping from hardware ID to virtual ID
 	var last_id int32 = 0
 	pos_s := make([][]int32, 10)
 	for i := 0; i < 10; i++ {
@@ -1424,7 +1419,7 @@ func (self *TouchHandler) mix_touch(touch_events chan *event_pack) {
 		id_statuses[i] = false
 	}
 
-	translate_xy := func(x, y int32) (int32, int32) { //根据设备方向 将eventX的坐标系转换为标准坐标系
+	translate_xy := func(x, y int32) (int32, int32) { //convert the eventX coordinate system to the standard coordinate system according to device orientation
 		switch global_device_orientation { //
 		case 0: //normal
 			return x, y
@@ -1466,7 +1461,7 @@ func (self *TouchHandler) mix_touch(touch_events chan *event_pack) {
 			}
 			for i := 0; i < 10; i++ {
 				if copy_id_statuses[i] != id_statuses[i] {
-					if id_statuses[i] { //false -> true 申请
+					if id_statuses[i] { //false -> true request
 						x, y := translate_xy(pos_s[i][0], pos_s[i][1])
 						id_2_vid[i] = self.touch_require(x, y, false)
 						logger.Debugf("mixTouch\trequire\t[%d] translate_xy(%d,%d) => (%d,%d)", i, pos_s[i][0], pos_s[i][1], x, y)

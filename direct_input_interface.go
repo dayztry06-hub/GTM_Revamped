@@ -12,7 +12,7 @@ import (
 func handel_touch_using_direct_touch(index int) touch_control_func {
 	fd, err := os.OpenFile(fmt.Sprintf("/dev/input/event%d", index), os.O_RDWR, 0)
 	if err != nil {
-		logger.Errorf("打开设备失败 : %v，请检查是否有权限写入", err)
+		logger.Errorf("failed to open device : %v, check whether you have write permission", err)
 		os.Exit(3)
 	}
 	d := evdev.Open(fd)
@@ -25,7 +25,7 @@ func handel_touch_using_direct_touch(index int) touch_control_func {
 	MTPositionY := d.AbsoluteTypes()[evdev.AbsoluteMTPositionY]
 	direct_screen_x := int64(MTPositionX.Max)
 	direct_screen_y := int64(MTPositionY.Max)
-	logger.Warnf("数据将直接写入设备真实触屏 /dev/input/event%d (%d, %d)", index, direct_screen_x, direct_screen_y)
+	logger.Warnf("data will be written straight to the real touchscreen /dev/input/event%d (%d, %d)", index, direct_screen_x, direct_screen_y)
 	translateDirectXY := func(x, y int32) (int32, int32) {
 		switch global_device_orientation {
 		case 0:
@@ -40,8 +40,8 @@ func handel_touch_using_direct_touch(index int) touch_control_func {
 			return int32(int64(x) * direct_screen_x / 0x7ffffffe), int32(int64(y) * direct_screen_y / 0x7ffffffe)
 		}
 	}
-	var count int32 = 0    //BTN_TOUCH 申请时为1 则按下 释放时为0 则松开
-	var last_id int32 = -1 //ABS_MT_SLOT last_id每次动作后修改 如果不等则额外发送MT_SLOT事件
+	var count int32 = 0    //BTN_TOUCH is 1 on require (down) and 0 on release (up)
+	var last_id int32 = -1 //ABS_MT_SLOT last_id is updated after every action, if it differs an extra MT_SLOT event is sent
 	unixFd := int(fd.Fd())
 	go func() {
 		<-global_close_signal
@@ -120,7 +120,7 @@ func handel_touch_using_direct_touch(index int) touch_control_func {
 
 	return func(control_data touch_control_pack) {
 		// logger.Tracef("direct touch handeler recv control data:%v", control_data)
-		if control_data.id == -1 { //在任何正常情况下 这里是拿不到ID=-1的控制包的因此可以直接丢弃
+		if control_data.id == -1 { //under normal conditions a control pack with ID=-1 never gets here, so it can be dropped
 			return
 		}
 		switch control_data.action {

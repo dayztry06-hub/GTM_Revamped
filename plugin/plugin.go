@@ -88,15 +88,15 @@ func main() {
 	writeString(writer, PluginConfigTemplate)
 	userConfigString, err := readString(reader)
 	if err != nil {
-		fmt.Println("读取用户配置失败:", err.Error())
+		fmt.Println("failed to read user config:", err.Error())
 		return
 	}
 	userConfig := make(map[string]interface{})
 	if err := json.Unmarshal([]byte(userConfigString), &userConfig); err != nil {
-		fmt.Println("解析用户配置失败:", err.Error())
+		fmt.Println("failed to parse user config:", err.Error())
 		return
 	} else {
-		fmt.Println("用户配置:", userConfig)
+		fmt.Println("user config:", userConfig)
 	}
 
 	customWheel := initWheel()
@@ -105,26 +105,26 @@ func main() {
 		cmd, _ := reader.ReadByte()
 		switch cmd {
 		case 0xf1:
-			// fmt.Println("收到 update_user_config")
+			// fmt.Println("received update_user_config")
 			userConfigString, err := readString(reader)
 			if err != nil {
-				fmt.Println("读取用户配置失败:", err.Error())
+				fmt.Println("failed to read user config:", err.Error())
 				return
 			}
 			userConfig := make(map[string]interface{})
 			if err := json.Unmarshal([]byte(userConfigString), &userConfig); err != nil {
-				fmt.Println("解析用户配置失败:", err.Error())
+				fmt.Println("failed to parse user config:", err.Error())
 				return
 			} else {
-				fmt.Println("用户配置:", userConfig)
+				fmt.Println("user config:", userConfig)
 				customWheel.update_user_config(userConfig)
 			}
 		case 0xf2:
-			// fmt.Println("收到 update_wheel_config")
+			// fmt.Println("received update_wheel_config")
 			wheelConfigList, _ := readInt32List(reader)
 			customWheel.update_wheel_config(wheelConfigList[0], wheelConfigList[1], wheelConfigList[2], wheelConfigList[3], wheelConfigList[4], wheelConfigList[5])
 		case 0xf3:
-			// fmt.Println("收到 get_wheel_move_target")
+			// fmt.Println("received get_wheel_move_target")
 			payload, _ := readInt32List(reader)
 			x, y := customWheel.get_wheel_move_target(payload[0], payload[1], payload[2], payload[3], payload[4] == 1)
 			returnBytes := make([]byte, 9)

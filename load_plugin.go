@@ -80,17 +80,17 @@ type PluginManager struct {
 }
 
 func InitPluginManager() (*PluginManager, error) {
-	// 链接插件进程
-	// 链接Unix Domain Socket
-	// 等待插件进程连接
-	// 插件进程连接后，会主动推送插件配置模版，版本信息等
+	// connect to the plugin process
+	// connect to the Unix Domain Socket
+	// wait for the plugin process to connect
+	// once the plugin process connects it pushes the plugin config template, version info and so on
 
 	path, _ := exec.LookPath(os.Args[0])
 	abspath, _ := filepath.Abs(path)
 	workingDir, _ := filepath.Split(abspath)
 	pluginBinPath := filepath.Join(workingDir, "plugin.bin")
 	if _, err := os.Stat(pluginBinPath); os.IsNotExist(err) {
-		logger.Debugf("未加载插件进程 : %s", pluginBinPath)
+		logger.Debugf("plugin process not loaded : %s", pluginBinPath)
 		return nil, err
 	}
 	pluginConfigDir := filepath.Join(workingDir, "pluginconfig")
@@ -99,7 +99,7 @@ func InitPluginManager() (*PluginManager, error) {
 	}
 	unixAddr, err := net.ResolveUnixAddr("unix", "@uds_go_touch_mapper_plugin")
 	if err != nil {
-		logger.Errorf("创建Unix Domain Socket失败 : %s", err.Error())
+		logger.Errorf("failed to create Unix Domain Socket : %s", err.Error())
 		os.Exit(3)
 	}
 	unixListener, _ := net.ListenUnix("unix", unixAddr)
@@ -121,9 +121,9 @@ func InitPluginManager() (*PluginManager, error) {
 			}
 		}()
 		if err := cmd.Run(); err != nil {
-			os.Exit(1) // 子进程异常，主进程退出
+			os.Exit(1) // child process failed, main process exits
 		}
-		os.Exit(0) // 子进程正常结束，主进程退出
+		os.Exit(0) // child process ended normally, main process exits
 	}()
 	unixConn, _ := unixListener.AcceptUnix()
 	logger.Info("plugin connected")
@@ -133,21 +133,21 @@ func InitPluginManager() (*PluginManager, error) {
 		<-global_close_signal
 		unixConn.Close()
 	}()
-	// 链接之后 会主动推动插件ID，插件配置模版
-	// 然后等待 接收插件用户配置
+	// after connecting it pushes the plugin ID and the plugin config template
+	// then wait to receive the plugin user config
 	plugin_id, err := readString(reader)
 	if err != nil {
-		logger.Debugf("读取插件ID失败 : %s", err.Error())
+		logger.Debugf("failed to read plugin ID : %s", err.Error())
 		os.Exit(3)
 	} else {
-		logger.Infof("插件ID: %s", plugin_id)
+		logger.Infof("plugin ID: %s", plugin_id)
 	}
 	config_template, err := readString(reader)
 	if err != nil {
-		logger.Errorf("读取插件配置模版失败 : %s", err.Error())
+		logger.Errorf("failed to read plugin config template : %s", err.Error())
 		os.Exit(3)
 	} else {
-		logger.Infof("插件配置模版: %s", config_template)
+		logger.Infof("plugin config template: %s", config_template)
 	}
 	user_config_file_path := filepath.Join(pluginConfigDir, fmt.Sprintf("%s.json", plugin_id))
 	var user_config map[string]interface{}
@@ -156,17 +156,17 @@ func InitPluginManager() (*PluginManager, error) {
 		var config_template_json map[string]interface{}
 		err := json.Unmarshal([]byte(config_template), &config_template_json)
 		if err != nil {
-			logger.Debugf("插件默认配置解析失败: %v", err)
+			logger.Debugf("failed to parse plugin default config: %v", err)
 			return nil, err
 		} else {
-			logger.Infof("插件默认配置项: %v", config_template_json)
+			logger.Infof("plugin default config items: %v", config_template_json)
 			for k, v := range config_template_json {
-				logger.Infof("插件默认配置项: %s = %v", k, v.(map[string]interface{}))
+				logger.Infof("plugin default config item: %s = %v", k, v.(map[string]interface{}))
 				user_config[k] = (v.(map[string]interface{}))["default"]
 			}
 		}
 		cb, err := json.Marshal(user_config)
-		logger.Infof("已创建插件默认配置文件:%v", user_config_file_path)
+		logger.Infof("plugin default config file created:%v", user_config_file_path)
 		os.WriteFile(user_config_file_path, cb, 0644)
 	} else {
 		raw, _ := os.ReadFile(user_config_file_path)
@@ -174,7 +174,7 @@ func InitPluginManager() (*PluginManager, error) {
 	}
 	userConfigStringBytes, _ := json.Marshal(user_config)
 	userConfigString := string(userConfigStringBytes)
-	logger.Infof("插件用户配置: %s", userConfigString)
+	logger.Infof("plugin user config: %s", userConfigString)
 	writeString(writer, userConfigString)
 	return &PluginManager{
 		id:                    plugin_id,
@@ -193,18 +193,18 @@ func (pm *PluginManager) update_user_config(config map[string]interface{}) {
 	writeString(pm.writer, config_string)
 	cb, err := json.Marshal(config)
 	if err != nil {
-		logger.Errorf("插件用户配置序列化失败: %v", err)
+		logger.Errorf("failed to serialize plugin user config: %v", err)
 		return
 	}
 	os.WriteFile(pm.user_config_file_path, cb, 0644)
-	logger.Infof("已更新插件配置文件:%v", pm.user_config_file_path)
-	logger.Infof("插件用户配置更新: %v", config)
+	logger.Infof("plugin config file updated:%v", pm.user_config_file_path)
+	logger.Infof("plugin user config updated: %v", config)
 }
 
 func (pm *PluginManager) update_wheel_config(wheel_radius int32, shift_wheel_radius int32, center_x int32, center_y int32, screen_x int32, screen_y int32) {
 	pm.writer.WriteByte(0xf2)
 	writeInt32List(pm.writer, []int32{wheel_radius, shift_wheel_radius, center_x, center_y, screen_x, screen_y})
-	logger.Infof("参数已设置:  wheel_radius=%d, shift_wheel_radius=%d, center_x=%d, center_y=%d, screen_x=%d, screen_y=%d", wheel_radius, shift_wheel_radius, center_x, center_y, screen_x, screen_y)
+	logger.Infof("parameters set:  wheel_radius=%d, shift_wheel_radius=%d, center_x=%d, center_y=%d, screen_x=%d, screen_y=%d", wheel_radius, shift_wheel_radius, center_x, center_y, screen_x, screen_y)
 }
 
 func (pm *PluginManager) get_wheel_move_target(wheel_pos_x, wheel_pos_y, wheel_axis_x, wheel_asix_y, shift_pressed int32,
@@ -213,7 +213,7 @@ func (pm *PluginManager) get_wheel_move_target(wheel_pos_x, wheel_pos_y, wheel_a
 	writeInt32List(pm.writer, []int32{wheel_pos_x, wheel_pos_y, wheel_axis_x, wheel_asix_y, shift_pressed})
 	outBytes := make([]byte, 9)
 	if n, err := pm.reader.Read(outBytes); err != nil || n != 9 {
-		logger.Errorf("读取插件返回值失败 : %s, 读取到 %d 字节", err.Error(), n)
+		logger.Errorf("failed to read plugin return value : %s, read %d bytes", err.Error(), n)
 		return 0, 0
 	}
 	x := int32(binary.LittleEndian.Uint32(outBytes[1:5]))

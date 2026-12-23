@@ -8,17 +8,17 @@ import (
 func handel_touch_using_otg_manager() touch_control_func {
 	touch_fd, err := os.OpenFile("/dev/hidg0", os.O_RDWR, 0666)
 	if err != nil {
-		logger.Errorf("无法打开OTG HID设备文件: %s", err.Error())
+		logger.Errorf("cannot open the OTG HID device file: %s", err.Error())
 		os.Exit(4)
 	}
 	// mouse_fd, err := os.OpenFile("/dev/hidg1", os.O_RDWR, 0666)
 	// if err != nil {
-	// 	logger.Errorf("无法打开OTG HID设备文件: %s", err.Error())
+	// 	logger.Errorf("cannot open the OTG HID device file: %s", err.Error())
 	// 	os.Exit(4)
 	// }
 	// keyboard_fd, err := os.OpenFile("/dev/hidg2", os.O_RDWR, 0666)
 	// if err != nil {
-	// 	logger.Errorf("无法打开OTG HID设备文件: %s", err.Error())
+	// 	logger.Errorf("cannot open the OTG HID device file: %s", err.Error())
 	// 	os.Exit(4)
 	// }
 	// defer touch_fd.Close()
@@ -39,7 +39,7 @@ func handel_touch_using_otg_manager() touch_control_func {
 		switch control_data.action {
 		case TouchActionRequire, TouchActionMove:
 			x, y := rotateAbsoluteXY(control_data.x, control_data.y)
-			// 应用外接屏幕缩放
+			// apply the external screen scaling
 			if global_external_screen_scale_enabled && global_external_screen_scale_func != nil {
 				x, y = global_external_screen_scale_func(x, y)
 			}

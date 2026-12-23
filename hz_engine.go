@@ -11,8 +11,8 @@ import (
 // hz_backend is the narrow surface the engine needs from the touch layer.
 // x,y are px in the mapper's rel-screen space (floats, so sub-pixel drift is kept).
 type hz_backend interface {
-	hz_require(x, y float64, major, pressure int32) int32
-	hz_move(id int32, x, y float64, major, pressure int32)
+	hz_require(x, y float64, major int32) int32
+	hz_move(id int32, x, y float64, major int32)
 	hz_release(id int32)
 }
 
@@ -64,6 +64,16 @@ func hz_new_engine(seed uint64, p hz_params, be hz_backend, clk hz_clock) *hz_en
 	return h
 }
 
+// inherit carries the session clock, rng, per key history and stagger gate of
+// a previous engine over a config hot reload.
+func (h *hz_engine) inherit(o *hz_engine) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.rng, h.sess, h.act, h.next_free, h.keys = o.rng, o.sess, o.act, o.next_free, o.keys
+}
+
 const (
 	hz_click = iota
 	hz_press
@@ -78,16 +88,16 @@ func (h *hz_engine) set_scales(click, press, wheel, drag float64) {
 	}
 }
 
+// scale returns the live DRIFT_SCALE of one class.
+func (h *hz_engine) scale(kind int) float64 {
+	return math.Float64frombits(h.scales[kind].Load())
+}
+
 // class returns the budgets of one gesture class with the live DRIFT_SCALE.
 func (h *hz_engine) class(kind int) hz_class {
 	c := [4]hz_class{h.p.Click, h.p.Press, h.p.Wheel, h.p.Drag}[kind]
 	c.Scale = math.Float64frombits(h.scales[kind].Load())
 	return c
-}
-
-// new_wheel_drift starts the drift for one WASD wheel hold.
-func (h *hz_engine) new_wheel_drift() *hz_drift2 {
-	return hz_new_drift2(h.fork(), h.class(hz_wheel))
 }
 
 func (h *hz_engine) fork() *hz_rng {
@@ -144,12 +154,12 @@ func (h *hz_engine) play(start time.Time, base hz_pt, g *hz_touch_gen, rel <-cha
 		x, y := base.x+s.dx, base.y+s.dy
 		switch s.kind {
 		case TouchActionRequire:
-			id = h.be.hz_require(x, y, s.major, s.pressure)
+			id = h.be.hz_require(x, y, s.major)
 			if id < 0 {
 				return
 			}
 		case TouchActionMove:
-			h.be.hz_move(id, x, y, s.major, s.pressure)
+			h.be.hz_move(id, x, y, s.major)
 		case TouchActionRelease:
 			h.be.hz_release(id)
 			return
@@ -187,11 +197,11 @@ func (h *hz_engine) play_samples(start time.Time, base hz_pt, ss []hz_sample) {
 		x, y := base.x+s.dx, base.y+s.dy
 		switch s.kind {
 		case TouchActionRequire:
-			if id = h.be.hz_require(x, y, s.major, s.pressure); id < 0 {
+			if id = h.be.hz_require(x, y, s.major); id < 0 {
 				return
 			}
 		case TouchActionMove:
-			h.be.hz_move(id, x, y, s.major, s.pressure)
+			h.be.hz_move(id, x, y, s.major)
 		case TouchActionRelease:
 			h.be.hz_release(id)
 			return
@@ -268,7 +278,7 @@ func (h *hz_engine) tap(key string, x, y float64, o hz_tap_opts) {
 	d := h.decide_tap(key, h.clk.now(), o)
 	run := func(begin time.Time, px, py float64) {
 		r := h.fork()
-		pl := hz_sample_plan(r, &h.p, d.f, o.fixed_ms)
+		pl := hz_sample_plan(r, &h.p, h.class(hz_click), d.f, o.fixed_ms)
 		h.play(begin, hz_pt{px, py}, hz_new_touch_gen(r, &h.p, pl, h.class(hz_click), true), nil)
 	}
 	if !d.decoy {
@@ -296,7 +306,7 @@ func (h *hz_engine) hold_begin(x, y float64) *hz_held {
 	start := h.stagger_locked(now)
 	h.mu.Unlock()
 	r := h.fork()
-	pl := hz_sample_plan(r, &h.p, f, -1)
+	pl := hz_sample_plan(r, &h.p, h.class(hz_press), f, -1)
 	hd := &hz_held{rel: make(chan struct{}, 1), done: make(chan struct{})}
 	go func() {
 		defer close(hd.done)
@@ -336,6 +346,14 @@ func (h *hz_engine) auto_fire_times(down_ms, interval_ms float64) (float64, floa
 	f := h.fatigue_locked(now)
 	d := down_ms * f * math.Exp(0.12*h.rng.norm())
 	iv := interval_ms * f * math.Exp(0.12*h.rng.norm())
+	if h.p.GapEnabled {
+		// repeat cadence of a real thumb: lognormal through the measured p50 and
+		// p95 of the inter touch gap, cut off at 3 x p95 (the capture's own max is
+		// 4.9 s against a p95 of 1.65 s), never faster than the configured interval
+		sigma := math.Log(h.p.GapP95/h.p.GapP50) / 1.645
+		gap := hz_trunc(h.p.GapMin, 3*h.p.GapP95, func() float64 { return h.rng.lognorm(math.Log(h.p.GapP50), sigma) })
+		iv = math.Max(gap*f, interval_ms*f)
+	}
 	return math.Max(d, 12), math.Max(iv, 1)
 }
 

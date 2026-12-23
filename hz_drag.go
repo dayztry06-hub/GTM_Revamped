@@ -174,7 +174,7 @@ func hz_gen_drag(r *hz_rng, p *hz_params, cls hz_class, fatigue float64, pts []h
 	path := hz_make_path(r, p, pts)
 	m := r.uni(p.DragPeakMin, p.DragPeakMax)
 
-	pl := hz_sample_plan(r, p, fatigue, -1)
+	pl := hz_sample_plan(r, p, cls, fatigue, -1)
 	g := hz_new_touch_gen(r, p, pl, cls, false)
 	dwell := r.uni(p.DragDwellMin, p.DragDwellMax)
 	ret := 0.0
@@ -188,15 +188,10 @@ func hz_gen_drag(r *hz_rng, p *hz_params, cls hz_class, fatigue float64, pts []h
 	jit := cls.drift_noise(r.fork(), 1) // orthogonal wobble, hard bound = class bound
 	var out []hz_sample
 	emit := func(t float64, kind int8, pos hz_pt) {
-		pr, mj := g.eval(t)
-		if floor := 0.08 * pl.peak; pr < floor && t < g.release_at {
-			pr = floor
-		}
-		q, mq := g.quant(pr, mj)
-		out = append(out, hz_sample{at: t, kind: kind, dx: pos.x, dy: pos.y, major: mq, pressure: q})
+		out = append(out, hz_sample{at: t, kind: kind, dx: pos.x, dy: pos.y, major: int32(math.Round(g.eval(t)))})
 	}
 
-	// dwell: finger is down and pressure ramps, no motion yet
+	// dwell: finger is down and TOUCH_MAJOR is ramping, no motion yet
 	emit(0, TouchActionRequire, pts[0])
 	for t := p.TickMs; t < dwell-7; t += p.TickMs * (1 + p.TickJit*(2*r.f64()-1)) {
 		emit(t, TouchActionMove, pts[0])
@@ -236,9 +231,10 @@ func hz_gen_drag(r *hz_rng, p *hz_params, cls hz_class, fatigue float64, pts []h
 	for ht := motion_end + ret + p.TickMs; ht < g.release_at-7; ht += p.TickMs * (1 + p.TickJit*(2*r.f64()-1)) {
 		emit(ht, TouchActionMove, dest)
 	}
-	for dt := g.release_at; dt < g.release_at+pl.decay-7; dt += p.TickMs {
+	for dt := g.release_at; dt < g.release_at+pl.ramp_down-7; dt += p.TickMs {
 		emit(dt, TouchActionMove, dest)
 	}
-	out = append(out, hz_sample{at: g.release_at + pl.decay, kind: TouchActionRelease, dx: dest.x, dy: dest.y})
+	emit(g.release_at+pl.ramp_down-hz_settle_ms, TouchActionMove, dest) // TOUCH_MAJOR is 1 here
+	out = append(out, hz_sample{at: g.release_at + pl.ramp_down, kind: TouchActionRelease, dx: dest.x, dy: dest.y})
 	return out
 }

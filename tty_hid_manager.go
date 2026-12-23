@@ -25,7 +25,7 @@ func handel_touch_using_hid_manager(port serial.Port) touch_control_func {
 		switch control_data.action {
 		case TouchActionRequire, TouchActionMove:
 			x, y := rotateAbsoluteXY(control_data.x, control_data.y)
-			// 应用外接屏幕缩放
+			// apply the external screen scaling
 			if global_external_screen_scale_enabled && global_external_screen_scale_func != nil {
 				x, y = global_external_screen_scale_func(x, y)
 			}
@@ -57,7 +57,7 @@ func handel_touch_using_hid_manager(port serial.Port) touch_control_func {
 // 		logger.Errorf("buf: %x", buf)
 // 	}
 
-// 	// 创建UDP连接
+// 	// create the UDP connection
 // 	udpAddr, err := net.ResolveUDPAddr("udp", "192.168.3.255:61068")
 // 	if err != nil {
 // 		logger.Errorf("Error resolving UDP address: %v", err)
