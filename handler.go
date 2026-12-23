@@ -770,27 +770,11 @@ func (self *TouchHandler) get_wasd_now_target() (int32, int32, int32, int32) { /
 	}
 }
 
-const wheel_step_val = int32(60)
-
-func update_wheel_xy(last_x, last_y, target_x, target_y int32) (int32, int32) {
-	if last_x == target_x && last_y == target_y {
-		return last_x, last_y
-	} else {
-		x_rest := target_x - last_x
-		y_rest := target_y - last_y
-		total_rest := int32(math.Sqrt(float64(x_rest*x_rest + y_rest*y_rest)))
-		if total_rest <= wheel_step_val {
-			return target_x, target_y
-		} else {
-			return last_x + x_rest*wheel_step_val/total_rest, last_y + y_rest*wheel_step_val/total_rest
-		}
-	}
-}
-
 func (self *TouchHandler) loop_handel_wasd_wheel() { //loop that handles the wasd mapped wheel and controls its release
-	var drift thumb_drift
-	var shape thumb_shape
-	var spring thumb_spring
+	var walker wheel_walker
+	if self.hz.Load() != nil {
+		walker.spring.k, walker.spring.c = wheel_spring_k, wheel_spring_c
+	}
 	for {
 		select {
 		case <-global_close_signal:
@@ -798,27 +782,24 @@ func (self *TouchHandler) loop_handel_wasd_wheel() { //loop that handles the was
 		default:
 			wasd_wheel_target_x, wasd_wheel_target_y, wheel_asix_x, wheel_asix_y := self.get_wasd_now_target() //get target position
 			chain, wscale := self.wheel_chain() // thumb_shape -> thumb_drift -> thumb_spring, amplitudes follow DRIFT_SCALE.WHEEL
-			if chain {
-				wasd_wheel_target_x, wasd_wheel_target_y = shape.apply(self.wheel_init_x, self.wheel_init_y, wasd_wheel_target_x, wasd_wheel_target_y)
-			}
 			if wheel_asix_x == 0 && wheel_asix_y == 0 {
 				self.wasd_wheel_released = true //if the wasd target equals the wasd wheel start position the wheel counts as released
-				spring.reset()
+				walker.reset()
 				self.wheel_pos_last_x = self.wheel_init_x + rand_offset()
 				self.wheel_pos_last_y = self.wheel_init_y + rand_offset()
 			} else {
 				self.wasd_wheel_released = false
 				if self.pm == nil {
-					if self.wheel_pos_last_x != wasd_wheel_target_x || self.wheel_pos_last_y != wasd_wheel_target_y {
-						self.wheel_pos_last_x, self.wheel_pos_last_y = update_wheel_xy(self.wheel_pos_last_x, self.wheel_pos_last_y, wasd_wheel_target_x, wasd_wheel_target_y)
-						if chain {
-							dx, dy := drift.step(wscale)
-							px, py := spring.follow(self.wheel_pos_last_x+dx, self.wheel_pos_last_y+dy, wscale)
-							self.handel_wheel_action(Wheel_action_move, px, py)
-						} else {
-							self.handel_wheel_action(Wheel_action_move, self.wheel_pos_last_x, self.wheel_pos_last_y)
-						}
-						// self.handel_wheel_action(Wheel_action_move, self.wasd_wheel_last_x, self.wasd_wheel_last_y)
+					// every 4 ms tick: ramp towards the target, then the thumb chain. The spring
+					// has to be integrated on every tick, not only while the target changes,
+					// otherwise it stalls wherever it was when the ramp arrived.
+					var px, py int32
+					var send bool
+					self.wheel_pos_last_x, self.wheel_pos_last_y, px, py, send = walker.tick(
+						self.wheel_pos_last_x, self.wheel_pos_last_y, self.wheel_init_x, self.wheel_init_y,
+						wasd_wheel_target_x, wasd_wheel_target_y, chain, wscale)
+					if send {
+						self.handel_wheel_action(Wheel_action_move, px, py)
 					}
 				} else {
 					shift_down := int32(0)

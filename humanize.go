@@ -55,6 +55,7 @@ const (
 )
 
 type thumb_spring struct {
+	k, c         float64 // stiffness and damping per tick, 0 means spring_k and spring_c (the stock, underdamped pair)
 	x, y, vx, vy float64
 	ax, ay       float64
 	still        int
@@ -77,8 +78,12 @@ func (s *thumb_spring) follow(tx, ty int32, scale float64) (int32, int32) {
 		s.still++
 	}
 	s.ax, s.ay = float64(tx), float64(ty) // per tick comparison: slow wander of the target does not count as a jump
-	s.vx += spring_k*(float64(tx)-s.x) - spring_c*s.vx + scale*spring_noise*rand.NormFloat64()
-	s.vy += spring_k*(float64(ty)-s.y) - spring_c*s.vy + scale*spring_noise*rand.NormFloat64()
+	k, c := s.k, s.c
+	if k == 0 || c == 0 {
+		k, c = spring_k, spring_c
+	}
+	s.vx += k*(float64(tx)-s.x) - c*s.vx + scale*spring_noise*rand.NormFloat64()
+	s.vy += k*(float64(ty)-s.y) - c*s.vy + scale*spring_noise*rand.NormFloat64()
 	s.x += s.vx
 	s.y += s.vy
 	if s.still >= spring_still {
@@ -98,4 +103,67 @@ func anchor_offset() (int32, int32) {
 			return int32(x), int32(y)
 		}
 	}
+}
+
+const wheel_step_val = int32(60)
+
+// The stock spring (k 0.0016, c 0.045 per tick) has damping ratio 0.56: it
+// swings 13 px past a 180 px target and back to 2 px short of it before it
+// settles. With the humanizer on the wheel uses a critically damped pair of the
+// same character: no overshoot, no undershoot, 98.5% of the distance in 0.33 s.
+const (
+	wheel_spring_k = 0.0036
+	wheel_spring_c = 0.12 // 2*sqrt(k)
+)
+
+func update_wheel_xy(last_x, last_y, target_x, target_y int32) (int32, int32) {
+	if last_x == target_x && last_y == target_y {
+		return last_x, last_y
+	} else {
+		x_rest := target_x - last_x
+		y_rest := target_y - last_y
+		total_rest := int32(math.Sqrt(float64(x_rest*x_rest + y_rest*y_rest)))
+		if total_rest <= wheel_step_val {
+			return target_x, target_y
+		} else {
+			return last_x + x_rest*wheel_step_val/total_rest, last_y + y_rest*wheel_step_val/total_rest
+		}
+	}
+}
+
+// wheel_walker is the whole WASD wheel position path for one 4 ms tick:
+// thumb_shape (where the thumb aims) -> update_wheel_xy (the 60 px ramp) ->
+// thumb_drift -> thumb_spring (finger inertia). Nothing else moves a
+// WASD-held touch when no pointer mapper is active.
+type wheel_walker struct {
+	shape  thumb_shape
+	drift  thumb_drift
+	spring thumb_spring
+	px, py int32
+	have   bool
+}
+
+func (w *wheel_walker) reset() {
+	w.spring.reset()
+	w.have = false
+}
+
+// tick advances one tick. last is the ramp position (the caller keeps it), the
+// result is its new value, the position to send and whether it differs from
+// the previously sent one.
+func (w *wheel_walker) tick(last_x, last_y, init_x, init_y, target_x, target_y int32, chain bool, scale float64) (nx, ny, px, py int32, send bool) {
+	if chain {
+		target_x, target_y = w.shape.apply(init_x, init_y, target_x, target_y)
+	}
+	nx, ny = update_wheel_xy(last_x, last_y, target_x, target_y)
+	if !chain {
+		send = !w.have || nx != w.px || ny != w.py
+		w.px, w.py, w.have = nx, ny, true
+		return nx, ny, nx, ny, send
+	}
+	dx, dy := w.drift.step(scale)
+	px, py = w.spring.follow(nx+dx, ny+dy, scale)
+	send = !w.have || px != w.px || py != w.py
+	w.px, w.py, w.have = px, py, true
+	return nx, ny, px, py, send
 }

@@ -7,7 +7,7 @@ import (
 	"time"
 )
 
-// hz_range is a peak window for TOUCH_MAJOR in raw axis units.
+// hz_range is a window for a TOUCH_MAJOR level in raw axis units.
 type hz_range struct{ Min, Max, Mean float64 }
 
 // All humanizer tunables live here. Contact statistics come from real finger
@@ -17,15 +17,16 @@ type hz_params struct {
 	// A: tap length, truncated normal in ms
 	TapMean, TapSd float64
 	TapMin, TapMax float64
-	// touch signature: pressure is a fixed 1 while down (written by the
-	// uinput backend), TOUCH_MAJOR ramps up, holds and ramps down
-	MajorAxisMax                   float64 // declared ABS_MT_TOUCH_MAJOR max
-	MajorRampUpMs, MajorRampDownMs float64
-	MajorStartMin, MajorStartMax   float64
-	MajorHoldSd, MajorHoldLow      float64
-	MajorHoldStepMs                float64
-	TickMs, TickJit                float64 // emit grid and its relative jitter
-	MinContactMs                   float64 // shortest contact of a released hold
+	// touch signature, from real_touches.log (NVT panel, 120 Hz): pressure is a
+	// fixed 1 while down (written by the uinput backend); TOUCH_MAJOR is sent
+	// every frame, never repeats, moves by +-1 in ~85% of frames, rises to the
+	// level in 2 frames and falls in 4. See hz_touch_gen.
+	MajorAxisMax    float64 // declared ABS_MT_TOUCH_MAJOR max
+	MajorRevert     float64 // pull of the zigzag back to the level, per raw unit of distance
+	MajorWanderSd   float64 // raw units, sd of the slow level wander of long holds
+	MajorWanderTau  float64 // ms, correlation time of that wander
+	TickMs, TickJit float64 // frame period of the panel and its relative jitter
+	MinContactMs    float64 // shortest contact of a released hold
 	// per gesture class budgets
 	Click, Press, Wheel, Drag hz_class
 	// B: drag
@@ -65,13 +66,17 @@ type hz_params struct {
 // bounded, everything low-passed at or below 5 Hz. Wheel position comes from
 // the thumb chain in humanize.go, so that class only carries its peak window.
 func hz_competitive_classes() (click, press, wheel, drag hz_class) {
+	// Level = the value a contact's TOUCH_MAJOR zigzags around. Measured from
+	// real_touches.log per contact (mean of the frames between the rise and the
+	// fall): taps 9.5 sd 2.5 (n 124), 150..500 ms holds 8.8 sd 2.6 (n 20), holds
+	// over 500 ms 10.3 sd 2.9 (n 37). Windows are the observed p5 and p95.
 	click = hz_class{DriftBound: 1.0, DriftTheta: 0.4, DriftSigma: 0.3, DriftStepMin: 300, DriftStepMax: 800, DriftCutHz: 4,
-		Peak: hz_range{9, 15, 11}, Scale: 1}
+		Level: hz_range{3.5, 16.5, 9.5}, LevelSd: 2.5, Scale: 1}
 	press = hz_class{DriftBound: 0.5, DriftTheta: 0.4, DriftSigma: 0.2, DriftStepMin: 500, DriftStepMax: 1000, DriftCutHz: 3,
-		Peak: hz_range{12, 15, 13}, Scale: 1}
-	wheel = hz_class{Peak: hz_range{14, 18, 15}, Scale: 1}
+		Level: hz_range{2.8, 12.5, 8.8}, LevelSd: 2.6, Scale: 1}
+	wheel = hz_class{Level: hz_range{4.5, 20.5, 10.3}, LevelSd: 2.9, Scale: 1}
 	drag = hz_class{DriftBound: 0.5, DriftTheta: 0.4, DriftSigma: 0.2, DriftStepMin: 100, DriftStepMax: 250, DriftCutHz: 3,
-		Peak: hz_range{14, 18, 15}, Scale: 1}
+		Level: hz_range{4.5, 20.5, 10.3}, LevelSd: 2.9, Scale: 1}
 	return
 }
 
@@ -79,13 +84,11 @@ func hz_competitive_classes() (click, press, wheel, drag hz_class) {
 func hz_default_params() hz_params {
 	c, p, w, d := hz_competitive_classes()
 	return hz_params{
-		TapMean: 82, TapSd: 15, TapMin: 50, TapMax: 150,
-		MajorAxisMax:  255, // declared ABS_MT_TOUCH_MAJOR max, Android size = raw/255
-		MajorRampUpMs: 50, MajorRampDownMs: 40,
-		MajorStartMin: 2, MajorStartMax: 3,
-		MajorHoldSd: 2.5, MajorHoldLow: 3, MajorHoldStepMs: 24,
-		TickMs: 8, TickJit: 0.12,
-		MinContactMs: 45,
+		TapMean: 85, TapSd: 15, TapMin: 50, TapMax: 150,
+		MajorAxisMax: 255, // declared ABS_MT_TOUCH_MAJOR max
+		MajorRevert:  0.2, MajorWanderSd: 1.2, MajorWanderTau: 2000,
+		TickMs: 1000.0 / 120, TickJit: 0.02, // the panel reports every 8.33 ms, 8.0..8.6 in the log
+		MinContactMs: 50,
 		Click:        c.scaled(1.5), Press: p.scaled(1.5), Wheel: w, Drag: d.scaled(1.5),
 		DragBezierMin: 2, DragBezierMax: 3,
 		DragSideMin: 0.03, DragSideMax: 0.12,
@@ -125,24 +128,29 @@ func hz_profile(name string) hz_params {
 
 // hz_touch_plan is everything sampled once per touch.
 type hz_touch_plan struct {
-	peak      float64 // TOUCH_MAJOR at the top of the contact, raw units
-	start     float64 // first TOUCH_MAJOR value
-	ramp_up   float64 // ms
-	ramp_down float64 // ms
-	contact   float64 // total contact ms for a tap, <=0 for an open ended hold
+	level   float64    // value TOUCH_MAJOR zigzags around
+	contact float64    // total contact ms for a tap, <=0 for an open ended hold
+	up      [2]float64 // first two frames as a share of the level
+	down    [hz_down_frames]float64
 }
+
+// hz_down_frames: after the last hold frame the log shows 4 falling frames
+// (about 33 ms) and then the release frame, which carries TOUCH_MAJOR 0.
+const hz_down_frames = 4
 
 // hz_sample_plan draws a plan for a touch of class cls. fixed_ms>0 pins the
 // contact length (configured auto fire timings); 0 draws it from the real tap
 // distribution scaled by fatigue; <0 makes it open ended.
 func hz_sample_plan(r *hz_rng, p *hz_params, cls hz_class, fatigue, fixed_ms float64) hz_touch_plan {
 	pl := hz_touch_plan{}
-	pk := cls.Peak
-	sd := (pk.Max - pk.Min) / 4
-	pl.peak = math.Round(hz_trunc(pk.Min, pk.Max, func() float64 { return pk.Mean + sd*r.norm() }))
-	pl.start = math.Round(r.uni(p.MajorStartMin, p.MajorStartMax))
-	pl.ramp_up = p.MajorRampUpMs * r.uni(0.8, 1.2)
-	pl.ramp_down = p.MajorRampDownMs * r.uni(0.8, 1.2)
+	lv := cls.Level
+	pl.level = hz_trunc(lv.Min, lv.Max, func() float64 { return lv.Mean + cls.LevelSd*r.norm() })
+	// shares of the level in the first two frames and the four falling ones, mean and sd
+	// measured over the taps of real_touches.log (rise 0.65/0.93, fall 0.91 0.71 0.38 0.51)
+	pl.up = [2]float64{hz_clamp(0.65+0.23*r.norm(), 0.25, 1.1), hz_clamp(0.93+0.12*r.norm(), 0.55, 1.15)}
+	pl.down = [hz_down_frames]float64{
+		hz_clamp(0.91+0.16*r.norm(), 0.5, 1.1), hz_clamp(0.71+0.21*r.norm(), 0.25, 1), hz_clamp(0.38+0.21*r.norm(), 0.1, 0.8), hz_clamp(0.5+0.35*r.norm(), 0.1, 1.2),
+	}
 	switch {
 	case fixed_ms > 0:
 		pl.contact = fixed_ms
@@ -150,10 +158,6 @@ func hz_sample_plan(r *hz_rng, p *hz_params, cls hz_class, fatigue, fixed_ms flo
 		pl.contact = hz_trunc(p.TapMin, p.TapMax, func() float64 { return p.TapMean*fatigue + p.TapSd*r.norm() })
 	default:
 		pl.contact = -1
-	}
-	if pl.contact > 0 { // ramps must leave room for the top of the contact
-		pl.ramp_up = math.Min(pl.ramp_up, 0.55*pl.contact)
-		pl.ramp_down = math.Min(pl.ramp_down, 0.4*pl.contact)
 	}
 	return pl
 }
@@ -165,138 +169,200 @@ type hz_sample struct {
 	major  int32   // TOUCH_MAJOR raw units
 }
 
-// hz_touch_gen is the per-touch state machine: RAMP UP -> HOLD -> RAMP DOWN
-// -> DONE. It is pure: it only needs the times it is asked about, so tests
-// drive it with a virtual clock and the runtime drives it with real sleeps.
+// hz_touch_gen is the per-touch TOUCH_MAJOR and position generator. Time is
+// cut into panel frames. Frame 0 and 1 rise to the level, the hold frames
+// zigzag around it (never the same value twice in a row, +-1 in about 85% of
+// frames, a few 2 and 3 steps, falls a little larger than rises), 4 frames
+// fall, and the release frame carries 0. This is the shape of every contact
+// in real_touches.log. It is pure: it only needs the times it is asked about,
+// so tests drive it with a virtual clock and the runtime with real sleeps.
 type hz_touch_gen struct {
-	p          *hz_params
-	pl         hz_touch_plan
-	r          *hz_rng
-	t          float64 // time of the next sample
-	started    bool
-	done       bool
-	release_at float64 // start of ramp down; +Inf while open ended
-	dn         *hz_drift2
-	dx, dy     float64
-	hold_v     float64 // current stepped hold value
-	hold_dev   float64
-	next_step  float64
-	decay_from float64
-	decay_set  bool
-	last_at    float64
-	up_done    bool // the sample at the exact end of the ramp up has been emitted
-	fin_done   bool // the sample where the ramp down has reached 1 has been emitted
+	wander_k int
+	p        *hz_params
+	pl       hz_touch_plan
+	r        *hz_rng
+	dn       *hz_drift2
+	dx, dy   float64
+	vals     []int32 // value of every frame generated so far
+	fd       int     // first falling frame, <0 while an open ended hold has not been released
+	off      float64 // slow level wander
+	k        int     // next frame for next()
+	done     bool
+	started  bool
 }
 
-// hz_settle_ms is the last stretch before the release, where TOUCH_MAJOR sits at 1.
-const hz_settle_ms = 3.0
-
-// hz_new_touch_gen builds the state machine for one touch of gesture class
-// cls. with_drift=false (drags) leaves position to the caller.
+// hz_new_touch_gen builds the generator for one touch of gesture class cls.
+// with_drift=false (drags) leaves position to the caller. Taps shorter than
+// 150 ms get no position drift: every tap in the log is perfectly still.
 func hz_new_touch_gen(r *hz_rng, p *hz_params, pl hz_touch_plan, cls hz_class, with_drift bool) *hz_touch_gen {
-	g := &hz_touch_gen{p: p, pl: pl, r: r, release_at: math.Inf(1)}
-	if with_drift && cls.DriftBound > 0 {
+	g := &hz_touch_gen{p: p, pl: pl, r: r, fd: -1}
+	if with_drift && cls.DriftBound > 0 && (pl.contact <= 0 || pl.contact > 150) {
 		g.dn = hz_new_drift2(r, cls)
 	}
 	if pl.contact > 0 {
-		g.release_at = math.Max(pl.ramp_up, pl.contact-pl.ramp_down)
+		n := int(math.Round(pl.contact / p.TickMs)) // frame the release lands on
+		g.fd = n - hz_down_frames
+		if g.fd < 3 {
+			g.fd = 3
+		}
 	}
-	g.hold_v = pl.peak
-	g.next_step = pl.ramp_up + g.hold_interval()
 	return g
 }
 
-func (g *hz_touch_gen) hold_interval() float64 { return g.p.MajorHoldStepMs * g.r.uni(0.67, 1.25) }
+// release_frame is the frame carrying the release, -1 while open ended.
+func (g *hz_touch_gen) release_frame() int {
+	if g.fd < 0 {
+		return -1
+	}
+	return g.fd + hz_down_frames
+}
+
+// release_at is the start of the fall in ms, +Inf while open ended.
+func (g *hz_touch_gen) release_at() float64 {
+	if g.fd < 0 {
+		return math.Inf(1)
+	}
+	return float64(g.fd) * g.p.TickMs
+}
+
+// set_release_at starts the fall at the first frame boundary at or after t ms.
+func (g *hz_touch_gen) set_release_at(t float64) {
+	f := int(math.Ceil(t/g.p.TickMs - 1e-9))
+	if f < 3 {
+		f = 3
+	}
+	if f < len(g.vals) { // frames already produced cannot fall
+		f = len(g.vals)
+	}
+	g.fd = f
+}
 
 // request_release ends an open ended hold. now is ms since touch down.
 func (g *hz_touch_gen) request_release(now float64) {
-	if !math.IsInf(g.release_at, 1) {
+	if g.fd >= 0 {
 		return
 	}
-	g.release_at = math.Max(now, g.p.MinContactMs-g.pl.ramp_down)
-	if g.t > g.release_at { // pull the grid back so the ramp down starts on time
-		g.t = g.release_at
+	min_fd := int(math.Ceil(g.p.MinContactMs/g.p.TickMs)) - hz_down_frames
+	f := int(math.Ceil(now / g.p.TickMs))
+	if f < min_fd {
+		f = min_fd
 	}
+	g.set_release_at(float64(f) * g.p.TickMs)
 }
 
-func (g *hz_touch_gen) ramp_v(t float64) float64 {
-	return g.pl.start + (g.pl.peak-g.pl.start)*hz_clamp(t/g.pl.ramp_up, 0, 1)
-}
-
-// eval returns TOUCH_MAJOR (raw units) at time t and advances the slow noise.
-func (g *hz_touch_gen) eval(t float64) float64 {
-	pl := g.pl
-	var v float64
+func (g *hz_touch_gen) step_mag(up bool) int32 {
+	u := g.r.f64()
+	if up {
+		if u < 0.97 {
+			return 1
+		}
+		return 2
+	}
 	switch {
-	case t > g.release_at: // ramp down, also when the release comes during the ramp up
-		if !g.decay_set {
-			g.decay_set = true
-			if g.release_at < pl.ramp_up {
-				g.decay_from = g.ramp_v(g.release_at)
+	case u < 0.84:
+		return 1
+	case u < 0.97:
+		return 2
+	}
+	return 3
+}
+
+// fill generates frames up to and including f.
+func (g *hz_touch_gen) fill(f int) {
+	pl := g.pl
+	for len(g.vals) <= f {
+		k := len(g.vals)
+		var v float64
+		last := int32(0)
+		if k > 0 {
+			last = g.vals[k-1]
+		}
+		switch {
+		case k == 0:
+			v = pl.up[0] * pl.level
+		case k == 1:
+			v = pl.up[1] * pl.level
+		case g.fd >= 0 && k >= g.fd:
+			v = pl.down[k-g.fd] * g.level_at(k)
+		default:
+			// zigzag step towards the (slowly wandering) level
+			lv := g.level_at(k)
+			pu := hz_clamp(0.5+g.p.MajorRevert*(lv-float64(last)), 0.03, 0.97)
+			if g.r.f64() < pu {
+				v = float64(last + g.step_mag(true))
 			} else {
-				g.decay_from = g.hold_v
+				v = float64(last - g.step_mag(false))
+			}
+			if g.dn != nil {
+				g.dx, g.dy = g.dn.at(float64(k) * g.p.TickMs)
 			}
 		}
-		u := hz_clamp((t-g.release_at)/math.Max(pl.ramp_down-hz_settle_ms, 1), 0, 1)
-		v = g.decay_from + (1-g.decay_from)*u
-	case t < pl.ramp_up:
-		v = g.ramp_v(t)
-	default:
-		for g.next_step <= t {
-			// steps of 16..30 ms; values wander below the peak, never above it,
-			// so the peak a capture reads back is the sampled one
-			g.hold_dev = hz_clamp(0.5*g.hold_dev+0.866*g.p.MajorHoldSd*g.r.norm(), -g.p.MajorHoldLow, 0)
-			g.hold_v = pl.peak + g.hold_dev
-			g.next_step += g.hold_interval()
+		n := int32(math.Round(v))
+		if n < 1 {
+			n = 1
 		}
-		v = g.hold_v
-		if g.dn != nil { // position drifts only while holding and freezes once the ramp down starts
-			g.dx, g.dy = g.dn.at(t)
+		if float64(n) > g.p.MajorAxisMax {
+			n = int32(g.p.MajorAxisMax)
 		}
+		if n == last && k > 0 { // the driver never sends the same value twice in a row
+			if g.r.f64() < 0.5 && n > 1 {
+				n--
+			} else {
+				n++
+			}
+		}
+		g.vals = append(g.vals, n)
 	}
-	return hz_clamp(v, 1, g.p.MajorAxisMax)
+}
+
+// level_at is the level plus the slow wander, advanced one frame per call at
+// increasing k.
+func (g *hz_touch_gen) level_at(k int) float64 {
+	if k != g.wander_k {
+		g.wander_k = k
+		tau := g.p.MajorWanderTau / g.p.TickMs
+		g.off += -g.off/tau + g.p.MajorWanderSd*math.Sqrt(2/tau)*g.r.norm()
+	}
+	return g.pl.level + g.off
+}
+
+// eval returns TOUCH_MAJOR at time t ms (the value of the frame t falls in).
+func (g *hz_touch_gen) eval(t float64) float64 {
+	f := int(t / g.p.TickMs)
+	if f < 0 {
+		f = 0
+	}
+	g.fill(f)
+	return float64(g.vals[f])
 }
 
 // next returns the next sample. at is its time in ms since touch down.
-// Besides the 8 ms grid it emits two samples at exact times, the top of the
-// ramp up and the point where the ramp down reaches 1, so the peak and the
-// final value of a contact are always present in the stream.
 func (g *hz_touch_gen) next() (s hz_sample, done bool) {
 	if g.done {
 		return hz_sample{}, true
 	}
-	end := g.release_at + g.pl.ramp_down
-	fin := end - hz_settle_ms
-	if g.started && g.t >= end && (g.fin_done || fin <= g.last_at) {
+	k := g.k
+	at := float64(k) * g.p.TickMs
+	if rf := g.release_frame(); rf >= 0 && k >= rf {
 		g.done = true
-		return hz_sample{at: end, kind: TouchActionRelease, dx: g.dx, dy: g.dy}, false
+		return hz_sample{at: at, kind: TouchActionRelease, dx: g.dx, dy: g.dy}, false
 	}
-	at := g.t
-	switch {
-	case g.started && !g.up_done && at > g.pl.ramp_up && g.pl.ramp_up > g.last_at:
-		at, g.up_done = g.pl.ramp_up, true
-		g.t = math.Max(g.t, at)
-	case g.started && !g.fin_done && !math.IsInf(end, 1) && at > fin && fin > g.last_at:
-		at, g.fin_done = fin, true
-	default:
-		g.t += g.p.TickMs * (1 + g.p.TickJit*(2*g.r.f64()-1))
-		if !math.IsInf(g.release_at, 1) && g.t > end {
-			g.t = end
-		}
-	}
-	s = hz_sample{at: at, kind: TouchActionMove, dx: g.dx, dy: g.dy, major: int32(math.Round(g.eval(at)))}
-	s.dx, s.dy = g.dx, g.dy
-	if !g.started {
-		g.started = true
+	g.fill(k)
+	s = hz_sample{at: at + g.p.TickMs*g.p.TickJit*(2*g.r.f64()-1)*0.5, kind: TouchActionMove, dx: g.dx, dy: g.dy, major: g.vals[k]}
+	if k == 0 {
+		s.at = 0
 		s.kind = TouchActionRequire
 	}
-	g.last_at = at
+	g.k++
+	g.started = true
 	return s, false
 }
 
 // hz_slot_attrs gives touches that do not come from the humanizer's own
-// gestures (camera look, WASD wheel) a TOUCH_MAJOR that ramps up and holds
-// like a real finger. There is no ramp down: their release is not announced.
+// gestures (camera look, WASD wheel) the same TOUCH_MAJOR behaviour: value()
+// returns the current frame of a generator started at touch down. Their value
+// is only sent with their moves, there is no ramp down since the release is
+// not announced.
 type hz_slot_attrs struct {
 	mu sync.Mutex
 	r  *hz_rng

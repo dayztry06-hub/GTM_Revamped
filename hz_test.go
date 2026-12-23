@@ -361,8 +361,8 @@ func TestHzMultiTouchIndependentAndStaggered(t *testing.T) {
 		switch e.kind {
 		case "down":
 			downs[e.id] = e.at
-			if e.major < 2 || e.major > 3 {
-				t.Errorf("slot %d first TOUCH_MAJOR %d, want the ramp start 2..3", e.id, e.major)
+			if e.major < 1 || e.major > 12 { // frame 0 of the rise is about 0.64 of the level
+				t.Errorf("slot %d first TOUCH_MAJOR %d, want the first rising frame 1..12", e.id, e.major)
 			}
 		case "move":
 			if e.major > peak[e.id] {
@@ -390,9 +390,9 @@ func TestHzMultiTouchIndependentAndStaggered(t *testing.T) {
 			t.Errorf("slot %d contact %.1f ms", id, ups[id]-downs[id])
 		}
 	}
-	pr := h.p.Press.Peak
+	pr := h.p.Press.Level
 	for id := int32(0); id < 4; id++ {
-		if float64(peak[id]) < pr.Min-1 || float64(peak[id]) > pr.Max {
+		if float64(peak[id]) < pr.Min-1 || float64(peak[id]) > pr.Max+6 { // zigzag excursions above the level window
 			t.Errorf("slot %d peak %d outside PRESS window %v..%v", id, peak[id], pr.Min, pr.Max)
 		}
 	}
