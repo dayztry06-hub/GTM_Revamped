@@ -42,6 +42,13 @@
             "FLOOR": true,
             "HOLD": true,
             "MISCLICK": false,
+            "WHEEL": true,
+            "DRIFT_SCALE": {
+                "CLICK": 1.0,
+                "PRESS": 1.0,
+                "WHEEL": 0.3,
+                "DRAG": 1.0
+            },
             "SEED": 0
         },
         "KEY_MAPS": {

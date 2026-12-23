@@ -29,11 +29,17 @@ type hz_runtime struct {
 	misclick bool
 	floor    bool
 	hold     bool
+	wheel    bool
 }
 
 // hz_configure reads the HUMANIZE block of the layout file:
 //
-//	"HUMANIZE": {"ENABLE": true, "PROFILE": "full"|"competitive", "SEED": 0, "MISCLICK": true, "FLOOR": true, "HOLD": true}
+//	"HUMANIZE": {"ENABLE": true, "PROFILE": "full"|"competitive", "SEED": 0, "MISCLICK": true, "FLOOR": true, "HOLD": true,
+//	             "WHEEL": true, "DRIFT_SCALE": {"CLICK": 1, "PRESS": 1, "WHEEL": 1, "DRAG": 1}}
+//
+// WHEEL=true routes the WASD wheel through the calm wheel drift instead of the
+// older thumb_shape/thumb_drift/thumb_spring chain. DRIFT_SCALE multiplies the
+// drift amplitude of each gesture class, 0 freezes it.
 //
 // ENABLE false or a missing block leaves every code path as it was.
 func (self *TouchHandler) hz_configure(cfg *simplejson.Json) {
@@ -49,6 +55,7 @@ func (self *TouchHandler) hz_configure(cfg *simplejson.Json) {
 		misclick: b.Get("MISCLICK").MustBool(!comp),
 		floor:    b.Get("FLOOR").MustBool(!comp),
 		hold:     b.Get("HOLD").MustBool(true),
+		wheel:    b.Get("WHEEL").MustBool(true),
 	}
 	if prev != nil {
 		rt.eng = prev.eng // keep session clock and rng across hot reloads
@@ -58,8 +65,10 @@ func (self *TouchHandler) hz_configure(cfg *simplejson.Json) {
 		hz_attrs.Store(hz_new_slot_attrs(seed^uint64(time.Now().UnixNano()), hz_profile(b.Get("PROFILE").MustString("full"))))
 	}
 	rt.eng.misclick_enabled = rt.misclick
+	ds := b.Get("DRIFT_SCALE")
+	rt.eng.set_scales(ds.Get("CLICK").MustFloat64(1), ds.Get("PRESS").MustFloat64(1), ds.Get("WHEEL").MustFloat64(1), ds.Get("DRAG").MustFloat64(1))
 	self.hz.Store(rt)
-	logger.Infof("humanizer on: misclick=%v floor=%v hold=%v", rt.misclick, rt.floor, rt.hold)
+	logger.Infof("humanizer on: profile=%v misclick=%v floor=%v hold=%v wheel=%v", b.Get("PROFILE").MustString("full"), rt.misclick, rt.floor, rt.hold, rt.wheel)
 }
 
 // hz_for returns the humanizer for one key, or nil when it is off globally or
@@ -126,4 +135,14 @@ func (self *TouchHandler) tap_sync(key string, x, y int32, click bool) {
 		return
 	}
 	self.tap_legacy(x, y)
+}
+
+// handel_wheel_move_f moves the wheel touch to a sub-pixel position.
+func (self *TouchHandler) handel_wheel_move_f(x, y float64) {
+	self.wheel_lock.Lock()
+	if self.wheel_id == -1 {
+		self.wheel_id = self.touch_require(self.wheel_init_x, self.wheel_init_y, true)
+	}
+	self.hz_move(self.wheel_id, x, y, 0, 0)
+	self.wheel_lock.Unlock()
 }

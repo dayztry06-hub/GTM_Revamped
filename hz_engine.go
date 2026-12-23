@@ -4,6 +4,7 @@ import (
 	"math"
 	"os"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -46,6 +47,7 @@ type hz_engine struct {
 	next_free        time.Time // stagger gate
 	keys             map[string]*hz_key_state
 	misclick_enabled bool
+	scales           [4]atomic.Uint64 // DRIFT_SCALE per class as float64 bits
 }
 
 func hz_new_engine(seed uint64, p hz_params, be hz_backend, clk hz_clock) *hz_engine {
@@ -55,7 +57,37 @@ func hz_new_engine(seed uint64, p hz_params, be hz_backend, clk hz_clock) *hz_en
 	if clk == nil {
 		clk = hz_real_clock{}
 	}
-	return &hz_engine{p: p, be: be, clk: clk, rng: hz_new_rng(seed), keys: map[string]*hz_key_state{}, misclick_enabled: true}
+	h := &hz_engine{p: p, be: be, clk: clk, rng: hz_new_rng(seed), keys: map[string]*hz_key_state{}, misclick_enabled: true}
+	for i := range h.scales {
+		h.scales[i].Store(math.Float64bits(1))
+	}
+	return h
+}
+
+const (
+	hz_click = iota
+	hz_press
+	hz_wheel
+	hz_drag
+)
+
+// set_scales applies the DRIFT_SCALE knob (CLICK, PRESS, WHEEL, DRAG order).
+func (h *hz_engine) set_scales(click, press, wheel, drag float64) {
+	for i, v := range [4]float64{click, press, wheel, drag} {
+		h.scales[i].Store(math.Float64bits(v))
+	}
+}
+
+// class returns the budgets of one gesture class with the live DRIFT_SCALE.
+func (h *hz_engine) class(kind int) hz_class {
+	c := [4]hz_class{h.p.Click, h.p.Press, h.p.Wheel, h.p.Drag}[kind]
+	c.Scale = math.Float64frombits(h.scales[kind].Load())
+	return c
+}
+
+// new_wheel_drift starts the drift for one WASD wheel hold.
+func (h *hz_engine) new_wheel_drift() *hz_drift2 {
+	return hz_new_drift2(h.fork(), h.class(hz_wheel))
 }
 
 func (h *hz_engine) fork() *hz_rng {
@@ -237,7 +269,7 @@ func (h *hz_engine) tap(key string, x, y float64, o hz_tap_opts) {
 	run := func(begin time.Time, px, py float64) {
 		r := h.fork()
 		pl := hz_sample_plan(r, &h.p, d.f, o.fixed_ms)
-		h.play(begin, hz_pt{px, py}, hz_new_touch_gen(r, &h.p, pl), nil)
+		h.play(begin, hz_pt{px, py}, hz_new_touch_gen(r, &h.p, pl, h.class(hz_click), true), nil)
 	}
 	if !d.decoy {
 		run(d.start, x, y)
@@ -268,7 +300,7 @@ func (h *hz_engine) hold_begin(x, y float64) *hz_held {
 	hd := &hz_held{rel: make(chan struct{}, 1), done: make(chan struct{})}
 	go func() {
 		defer close(hd.done)
-		h.play(start, hz_pt{x, y}, hz_new_touch_gen(r, &h.p, pl), hd.rel)
+		h.play(start, hz_pt{x, y}, hz_new_touch_gen(r, &h.p, pl, h.class(hz_press), true), hd.rel)
 	}()
 	return hd
 }
@@ -288,7 +320,7 @@ func (h *hz_engine) drag(pts []hz_pt, total_ms float64) {
 	start := h.stagger_locked(now)
 	h.mu.Unlock()
 	r := h.fork()
-	ss := hz_gen_drag(r, &h.p, f, pts, total_ms)
+	ss := hz_gen_drag(r, &h.p, h.class(hz_drag), f, pts, total_ms)
 	if len(ss) == 0 {
 		return
 	}

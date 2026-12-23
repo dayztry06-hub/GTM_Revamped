@@ -148,7 +148,7 @@ func hz_s_vel(tau, m float64) float64 {
 // hz_gen_drag compiles a complete swipe into timed samples. pts has at least
 // two points (start ... destination) in px. total_ms is the motion time the
 // caller wants. Every sample's dx,dy is absolute (base position is 0,0).
-func hz_gen_drag(r *hz_rng, p *hz_params, fatigue float64, pts []hz_pt, total_ms float64) []hz_sample {
+func hz_gen_drag(r *hz_rng, p *hz_params, cls hz_class, fatigue float64, pts []hz_pt, total_ms float64) []hz_sample {
 	if len(pts) < 2 {
 		return nil
 	}
@@ -175,8 +175,7 @@ func hz_gen_drag(r *hz_rng, p *hz_params, fatigue float64, pts []hz_pt, total_ms
 	m := r.uni(p.DragPeakMin, p.DragPeakMax)
 
 	pl := hz_sample_plan(r, p, fatigue, -1)
-	g := hz_new_touch_gen(r, p, pl)
-	g.no_drift = true
+	g := hz_new_touch_gen(r, p, pl, cls, false)
 	dwell := r.uni(p.DragDwellMin, p.DragDwellMax)
 	ret := 0.0
 	if fast {
@@ -186,8 +185,7 @@ func hz_gen_drag(r *hz_rng, p *hz_params, fatigue float64, pts []hz_pt, total_ms
 	motion_end := dwell + T
 	g.release_at = motion_end + ret + end_hold
 
-	jit_amp := r.uni(p.DragJitMinPx, p.DragJitMaxPx)
-	jit := 0.0
+	jit := cls.drift_noise(r.fork(), 1) // orthogonal wobble, hard bound = class bound
 	var out []hz_sample
 	emit := func(t float64, kind int8, pos hz_pt) {
 		pr, mj := g.eval(t)
@@ -210,9 +208,8 @@ func hz_gen_drag(r *hz_rng, p *hz_params, fatigue float64, pts []hz_pt, total_ms
 		tau := (t - dwell) / T
 		s := hz_s_pos(tau, m) * path.total
 		pos, tg := path.at(s)
-		jit = hz_clamp(0.8*jit+0.5*r.norm(), -1, 1)
 		taper := math.Sin(math.Pi * hz_clamp(tau, 0, 1))
-		off := jit * jit_amp * taper
+		off := jit.at(t-dwell) * taper
 		pos = pos.add(hz_pt{-tg.y, tg.x}.mul(off))
 		emit(t, TouchActionMove, pos)
 		speed := path.total * hz_s_vel(tau, m) / T // px/ms
