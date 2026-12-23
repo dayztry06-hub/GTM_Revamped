@@ -27,13 +27,13 @@ func DEBUGF(format string, args ...interface{}) {
 }
 
 var (
-	CurveStrength   float64 = 0.1    // 曲线强度 (0-1之间，0为直线，1为强曲线)
-	JitterIntensity float64 = 0.3    // 抖动强度
-	JitterFrequency float64 = 8.0    // 抖动频率
-	MinPoints       int     = 3      // 最少点数
-	MaxPoints       int     = 20     // 最多点数
-	PointsPerUnit   float64 = 1.0    // 每单位距离的点数
-	EasingType      string  = "quad" // 缓动类型: "quad", "cubic", "sine"
+	CurveStrength   float64 = 0.1    // curve strength (between 0 and 1, 0 is a straight line, 1 is a strong curve)
+	JitterIntensity float64 = 0.3    // jitter strength
+	JitterFrequency float64 = 8.0    // jitter frequency
+	MinPoints       int     = 3      // minimum number of points
+	MaxPoints       int     = 20     // maximum number of points
+	PointsPerUnit   float64 = 1.0    // points per unit distance
+	EasingType      string  = "quad" // easing type: "quad", "cubic", "sine"
 )
 
 type Point struct {
@@ -41,16 +41,16 @@ type Point struct {
 	Y int32
 }
 
-// GenerateSwipeDisplacements 生成从起点到终点的位移量数组
-// 返回从起点开始的每次位移到下一个点的坐标差值
+// GenerateSwipeDisplacements generates the array of displacements from start to end
+// returns the coordinate difference from each point to the next, starting at the start point
 func GenerateSwipeDisplacements(startX, startY, endX, endY int32) [][]int32 {
-	// 将int32转换为float64进行计算
+	// convert int32 to float64 for the calculation
 	sx, sy := float64(startX), float64(startY)
 	ex, ey := float64(endX), float64(endY)
 	dx := ex - sx
 	dy := ey - sy
 	distance := math.Sqrt(dx*dx + dy*dy)
-	// 根据距离确定点数
+	// pick the number of points from the distance
 	numPoints := int(distance / PointsPerUnit)
 	if numPoints < MinPoints {
 		numPoints = MinPoints
@@ -58,7 +58,7 @@ func GenerateSwipeDisplacements(startX, startY, endX, endY int32) [][]int32 {
 	if numPoints > MaxPoints {
 		numPoints = MaxPoints
 	}
-	// 生成绝对坐标点
+	// generate absolute coordinate points
 	absolutePoints := generateAbsolutePoints(sx, sy, ex, ey, numPoints)
 	return convertToPosList(absolutePoints, startX, startY)
 }
@@ -77,7 +77,7 @@ func convertToPosList(absolutePoints []Point, startX, startY int32) [][]int32 {
 	return posList
 }
 
-// generateAbsolutePoints 生成绝对坐标点
+// generateAbsolutePoints generates absolute coordinate points
 func generateAbsolutePoints(startX, startY, endX, endY float64, numPoints int) []Point {
 	points := make([]Point, 0, numPoints)
 
@@ -85,10 +85,10 @@ func generateAbsolutePoints(startX, startY, endX, endY float64, numPoints int) [
 	dy := endY - startY
 	distance := math.Sqrt(dx*dx + dy*dy)
 
-	// 初始化随机种子
+	// seed the random generator
 	rand.Seed(time.Now().UnixNano())
 
-	// 计算控制点 - 控制曲线的弯曲程度
+	// compute the control point, it sets how much the curve bends
 	control1X := startX + dx*0.4 + rand.Float64()*distance*CurveStrength*2 - distance*CurveStrength
 	control1Y := startY + dy*0.4 + rand.Float64()*distance*CurveStrength*2 - distance*CurveStrength
 	control2X := startX + dx*0.6 + rand.Float64()*distance*CurveStrength*2 - distance*CurveStrength
@@ -122,7 +122,7 @@ func generateAbsolutePoints(startX, startY, endX, endY float64, numPoints int) [
 	return points
 }
 
-// cubicBezier 三次贝塞尔曲线计算
+// cubicBezier cubic Bezier curve calculation
 func cubicBezier(p0, p1, p2, p3, t float64) float64 {
 	oneMinusT := 1 - t
 	return oneMinusT*oneMinusT*oneMinusT*p0 +
@@ -131,26 +131,26 @@ func cubicBezier(p0, p1, p2, p3, t float64) float64 {
 		t*t*t*p3
 }
 
-// applyEasing 应用缓动函数
+// applyEasing applies the easing function
 func applyEasing(t float64) float64 {
 	switch EasingType {
 	case "quad":
-		// 二次缓入缓出
+		// quadratic ease in and out
 		if t < 0.5 {
 			return 2 * t * t
 		}
 		return -1 + (4-2*t)*t
 	case "cubic":
-		// 三次缓入缓出
+		// cubic ease in and out
 		if t < 0.5 {
 			return 4 * t * t * t
 		}
 		return 1 - math.Pow(-2*t+2, 3)/2
 	case "sine":
-		// 正弦缓入缓出
+		// sine ease in and out
 		return -(math.Cos(math.Pi*t) - 1) / 2
 	default:
-		// 默认线性
+		// linear by default
 		return t
 	}
 }
@@ -163,7 +163,7 @@ const (
             "default": 10,
             "min": 0,
             "max": 1000,
-            "description": "曲线强度"
+            "description": "curve strength"
         },
 
 		"JitterIntensity": {
@@ -171,7 +171,7 @@ const (
             "default": 30,
             "min": 0,
             "max": 1000,
-            "description": "抖动强度"
+            "description": "jitter strength"
         },
 
 		"JitterFrequency": {
@@ -179,28 +179,28 @@ const (
             "default": 8,
             "min": 1,
             "max": 20,
-            "description": "抖动频率"
+            "description": "jitter frequency"
         },
 		"MinPoints": {
             "type": "int32",
             "default": 3,
             "min": 3,
             "max": 10,
-            "description": "最少点数"
+            "description": "minimum number of points"
         },
 		"MaxPoints": {
             "type": "int32",
             "default": 20,
             "min": 10,
             "max": 30,
-            "description": "最多点数"
+            "description": "maximum number of points"
         },
 		"PointsPerUnit": {
             "type": "int32",
             "default": 1,
             "min": 1,
             "max": 10,
-            "description": "每单位距离的点数"
+            "description": "points per unit distance"
         },
         "EasingType": {
             "type": "select",
@@ -210,7 +210,7 @@ const (
                 "cubic",
                 "sine"
             ],
-            "description": "缓动类型: \"quad\", \"cubic\", \"sine\""
+            "description": "easing type: \"quad\", \"cubic\", \"sine\""
         }
     }`
 )
@@ -243,11 +243,11 @@ type CustomWheel struct {
 	last_wheel_asix_x  int32
 	last_wheel_asix_y  int32
 	last_shift_pressed bool
-	counter            int   //记录当xyshift不变的情况下调用的次数
-	target_x           int32 //目标x坐标
-	target_y           int32 //目标y坐标
+	counter            int   //counts the calls while xyshift stays unchanged
+	target_x           int32 //target x
+	target_y           int32 //target y
 	//=========================================
-	posList [][]int32 //记录移动的路径
+	posList [][]int32 //path of the movement
 
 }
 

@@ -29,14 +29,14 @@ var go_build_version string = ""
 var uinput_keyboard_mouse_dev_name = ""
 
 type event_pack struct {
-	//表示一个动作 由一系列event组成
+	//one action, made of a series of events
 	dev_name string
 	dev_type dev_type
 	events   []*evdev.Event
 }
 
 type touch_control_pack struct {
-	//触屏控制信息
+	//touch control info
 	action   int8
 	id       int32
 	x        int32
@@ -44,7 +44,6 @@ type touch_control_pack struct {
 	screen_x int32
 	screen_y int32
 	major    int32 //0 = unset, writer picks the value
-	pressure int32 //0 = unset, writer picks the value
 }
 
 type u_input_control_pack struct {
@@ -55,12 +54,12 @@ type u_input_control_pack struct {
 
 type touch_control_func func(data touch_control_pack)
 
-var global_motion_sensors_range = make(map[string]map[uint16][]int32) //全局的传感器范围参数 { dev_name: { x:[-100,100] , y:[-200,200]  } }
+var global_motion_sensors_range = make(map[string]map[uint16][]int32) //global sensor range parameters { dev_name: { x:[-100,100] , y:[-200,200]  } }
 
 func dev_reader(event_reader chan *event_pack, index int) {
 	fd, err := os.OpenFile(fmt.Sprintf("/dev/input/event%d", index), os.O_RDONLY, 0)
 	if err != nil {
-		logger.Errorf("读取设备失败 : %v", err)
+		logger.Errorf("failed to read device : %v", err)
 		return
 	}
 	d := evdev.Open(fd)
@@ -77,17 +76,17 @@ func dev_reader(event_reader chan *event_pack, index int) {
 		}
 		defer delete(global_motion_sensors_range, dev_name)
 	}
-	logger.Infof("开始读取设备 : %s", dev_name)
+	logger.Infof("reading device : %s", dev_name)
 	d.Lock()
 	defer d.Unlock()
 	for {
 		select {
 		case <-global_close_signal:
-			logger.Infof("释放设备 : %s", dev_name)
+			logger.Infof("released device : %s", dev_name)
 			return
 		case event := <-event_ch:
 			if event == nil {
-				logger.Warnf("移除设备 : %s", dev_name)
+				logger.Warnf("removed device : %s", dev_name)
 				return
 			} else if event.Type == evdev.SyncReport {
 				pack := &event_pack{
@@ -107,7 +106,7 @@ func dev_reader(event_reader chan *event_pack, index int) {
 func touch_dev_reader(event_reader chan *event_pack, index int) {
 	fd, err := os.OpenFile(fmt.Sprintf("/dev/input/event%d", index), os.O_RDONLY, 0)
 	if err != nil {
-		logger.Errorf("读取设备失败 : %v", err)
+		logger.Errorf("failed to read device : %v", err)
 		return
 	}
 	d := evdev.Open(fd)
@@ -118,17 +117,17 @@ func touch_dev_reader(event_reader chan *event_pack, index int) {
 	abs_max_x := d.AbsoluteTypes()[evdev.AbsoluteMTPositionX].Max
 	abs_max_y := d.AbsoluteTypes()[evdev.AbsoluteMTPositionY].Max
 
-	logger.Infof("开始读取设备 : %s", dev_name)
+	logger.Infof("reading device : %s", dev_name)
 	d.Lock()
 	defer d.Unlock()
 	for {
 		select {
 		case <-global_close_signal:
-			logger.Infof("释放设备 : %s", dev_name)
+			logger.Infof("released device : %s", dev_name)
 			return
 		case event := <-event_ch:
 			if event == nil {
-				logger.Warnf("移除设备 : %s", dev_name)
+				logger.Warnf("removed device : %s", dev_name)
 				return
 			} else if event.Type == evdev.SyncReport {
 				pack := &event_pack{
@@ -159,7 +158,7 @@ func udp_event_injector(ch chan *event_pack, port int) {
 		return
 	}
 	recv_ch := conn.ReadChan()
-	logger.Infof("已准备从以下地址接收远程事件: ")
+	logger.Infof("ready to receive remote events from these addresses: ")
 	interfaces, err := net.Interfaces()
 	if err != nil {
 		panic(err)
@@ -179,7 +178,7 @@ func udp_event_injector(ch chan *event_pack, port int) {
 			}
 			ipv4 := ipNet.IP.To4()
 			if ipv4 == nil {
-				continue // 跳过非 IPv4 地址
+				continue // skip non IPv4 addresses
 			}
 			if !ipv4.IsLoopback() {
 				logger.Infof("UDP://%s:%v", ipv4, port)
@@ -190,7 +189,7 @@ func udp_event_injector(ch chan *event_pack, port int) {
 		select {
 		case <-global_close_signal:
 			return
-		case pack := <-recv_ch: //数据包格式：<event_count:1byte><event1:8byte><event2:8byte>...<eventN:8byte><dev_type:1byte><dev_name:N byte>
+		case pack := <-recv_ch: //packet format: <event_count:1byte><event1:8byte><event2:8byte>...<eventN:8byte><dev_type:1byte><dev_name:N byte>
 			event_count := int(pack[0])
 			events := make([]*evdev.Event, 0)
 			for i := 0; i < event_count; i++ {
@@ -219,12 +218,12 @@ func uds_event_injector(ch chan *event_pack, address string) {
 		return
 	}
 	recv_ch := conn.ReadChan()
-	logger.Infof("已准备从 UDS:[%s] 接收远程事件", address)
+	logger.Infof("ready to receive remote events from UDS:[%s]", address)
 	for {
 		select {
 		case <-global_close_signal:
 			return
-		case pack := <-recv_ch: //数据包格式：<event_count:1byte><event1:8byte><event2:8byte>...<eventN:8byte><dev_type:1byte><dev_name:N byte>
+		case pack := <-recv_ch: //packet format: <event_count:1byte><event1:8byte><event2:8byte>...<eventN:8byte><dev_type:1byte><dev_name:N byte>
 			event_count := int(pack[0])
 			events := make([]*evdev.Event, 0)
 			for i := 0; i < event_count; i++ {
@@ -245,8 +244,8 @@ func uds_event_injector(ch chan *event_pack, address string) {
 	}
 }
 
-var global_close_signal = make(chan bool)  //仅会在程序退出时关闭  不用于其他用途
-var global_is_wordking_remote bool = false // 是否正在远程控制 并且无法获取触屏状态
+var global_close_signal = make(chan bool)  //only closed when the program exits, not used for anything else
+var global_is_wordking_remote bool = false // whether we are being remote controlled and cannot read the touchscreen state
 var global_device_orientation int32 = 0
 var global_screen_x int32 = 1000
 var global_screen_y int32 = 1000
@@ -284,7 +283,7 @@ func listen_device_orientation() {
 			var now_orientation int32 = get_device_orientation()
 			if global_device_orientation != now_orientation {
 				global_device_orientation = now_orientation
-				logger.Debugf("设备方向改变\t[%d]", now_orientation)
+				logger.Debugf("device orientation changed\t[%d]", now_orientation)
 			}
 			time.Sleep(time.Duration(1) * time.Second)
 		}
@@ -304,7 +303,7 @@ const (
 )
 
 const (
-	_INPUT_PROP_POINTER = 0 // 位号
+	_INPUT_PROP_POINTER = 0 // bit number
 	_INPUT_PROP_DIRECT  = 1
 )
 
@@ -326,7 +325,7 @@ func check_dev_type(dev *evdev.Evdev, fd *os.File) dev_type {
 			return type_touch_pad
 		}
 		return type_unknown
-		// return type_touch_screen //触屏检测这几个abs类型即可
+		// return type_touch_screen //these abs types are enough to detect a touchscreen
 	}
 	_, RelX := rel[evdev.RelativeX]
 	_, RelY := rel[evdev.RelativeY]
@@ -334,7 +333,7 @@ func check_dev_type(dev *evdev.Evdev, fd *os.File) dev_type {
 	_, MouseLeft := key[evdev.BtnLeft]
 	_, MouseRight := key[evdev.BtnRight]
 	if RelX && RelY && Wheel && MouseLeft && MouseRight {
-		return type_mouse //鼠标 检测XY 滚轮 左右键
+		return type_mouse //mouse: detect XY, wheel and left/right keys
 	}
 	keyboard_keys := true
 	for i := evdev.KeyEscape; i <= evdev.KeyScrollLock; i++ {
@@ -342,16 +341,16 @@ func check_dev_type(dev *evdev.Evdev, fd *os.File) dev_type {
 		keyboard_keys = keyboard_keys && ok
 	}
 	if keyboard_keys {
-		return type_keyboard //键盘 检测keycode(1-70)
+		return type_keyboard //keyboard: detect keycode(1-70)
 	}
 
 	axis_count := len(abs)
 	btn_count := len(key)
-	if axis_count >= 4 { //检测轴的数量是否有两个摇杆 可能存在误报
-		if btn_count == 0 { //如果大于4轴，且没有按键，认为是运动传感器
+	if axis_count >= 4 { //check whether the number of axes means two sticks, may give false positives
+		if btn_count == 0 { //more than 4 axes and no keys is taken for a motion sensor
 			return type_motion_sensors
 		} else if btn_count > 8 {
-			return type_joystick //按键大于8个
+			return type_joystick //more than 8 keys
 		}
 	}
 	return type_unknown
@@ -362,7 +361,7 @@ type byEventNum []os.FileInfo
 func (s byEventNum) Len() int      { return len(s) }
 func (s byEventNum) Swap(i, j int) { s[i], s[j] = s[j], s[i] }
 func (s byEventNum) Less(i, j int) bool {
-	// 取纯数字部分
+	// keep the digits only
 	numI := mustNum(s[i].Name())
 	numJ := mustNum(s[j].Name())
 	return numI < numJ
@@ -402,7 +401,7 @@ func get_possible_device_indexes(skipList map[int]bool) map[int]dev_type {
 		} else {
 			fd, err := os.OpenFile(fmt.Sprintf("/dev/input/%s", file.Name()), os.O_RDONLY, 0)
 			if err != nil {
-				logger.Errorf("读取设备/dev/input/%s失败 : %v ", file.Name(), err)
+				logger.Errorf("failed to read device /dev/input/%s : %v ", file.Name(), err)
 			}
 			d := evdev.Open(fd)
 			defer d.Close()
@@ -418,7 +417,7 @@ func get_possible_device_indexes(skipList map[int]bool) map[int]dev_type {
 func get_dev_name_by_index(index int) string {
 	fd, err := os.OpenFile(fmt.Sprintf("/dev/input/event%d", index), os.O_RDONLY, 0)
 	if err != nil {
-		return "读取设备名称失败"
+		return "failed to read device name"
 	}
 	d := evdev.Open(fd)
 	defer d.Close()
@@ -452,7 +451,7 @@ func execute_view_move(handelerInstance *TouchHandler, x, stepValue, sleepMS int
 }
 
 func stdin_control_view_move(handelerInstance *TouchHandler) {
-	logger.Info("输入数值以精确控制view移动 [ x | x 步长 间隔 ]")
+	logger.Info("enter a value to control view movement precisely [ x | x step interval ]")
 	scanner := bufio.NewScanner(os.Stdin)
 	for scanner.Scan() {
 		args := strings.Split(scanner.Text(), " ")
@@ -461,7 +460,7 @@ func stdin_control_view_move(handelerInstance *TouchHandler) {
 		if len(args) == 1 {
 			x, err = strconv.Atoi(args[0])
 			if err != nil {
-				logger.Errorf("输入错误: %s", err)
+				logger.Errorf("input error: %s", err)
 				continue
 			} else {
 				stepValue = 24
@@ -471,28 +470,28 @@ func stdin_control_view_move(handelerInstance *TouchHandler) {
 		} else if len(args) == 3 {
 			x, err = strconv.Atoi(args[0])
 			if err != nil {
-				logger.Errorf("输入错误: %s", err)
+				logger.Errorf("input error: %s", err)
 				continue
 			}
 			stepValue, err = strconv.Atoi(args[1])
 			if err != nil {
-				logger.Errorf("输入错误: %s", err)
+				logger.Errorf("input error: %s", err)
 				continue
 			}
 			sleepMS, err = strconv.Atoi(args[2])
 			if err != nil {
-				logger.Errorf("输入错误: %s", err)
+				logger.Errorf("input error: %s", err)
 				continue
 			}
 		} else {
-			logger.Error("参数错误 usage:x | x stepValue sleepMS")
+			logger.Error("bad arguments usage:x | x stepValue sleepMS")
 			continue
 		}
 		logger.Infof("x: %d stepValue: %d sleepMS: %d", x, stepValue, sleepMS)
 		if handelerInstance.map_on {
 			execute_view_move(handelerInstance, x, stepValue, sleepMS)
 		} else {
-			logger.Info("等待映射开关打开中...")
+			logger.Info("waiting for the mapping switch to turn on...")
 			for {
 				if !handelerInstance.map_on {
 					time.Sleep(time.Duration(100) * time.Millisecond)
@@ -505,9 +504,9 @@ func stdin_control_view_move(handelerInstance *TouchHandler) {
 	}
 }
 
-func get_MT_size(indexes map[int]bool) (int32, int32) { //获取MTPositionX和MTPositionY的max值
-	//在1+7p上是等于get_wm_size
-	//但是红魔7sp应该是为了更精确，使用了缩放,实际的数值为 rawValue >> 3
+func get_MT_size(indexes map[int]bool) (int32, int32) { //get the max of MTPositionX and MTPositionY
+	//on the 1+7p this equals get_wm_size
+	//but the RedMagic 7s Pro seems to use scaling for more precision, the actual value is rawValue >> 3
 	// rawValue * wm_size / mt_size = true_value
 	for index, _ := range indexes {
 		fd, err := os.OpenFile(fmt.Sprintf("/dev/input/event%d", index), os.O_RDONLY, 0)
@@ -536,7 +535,7 @@ func OpenSerialWritePipe(portName string, baudRate int) (serial.Port, error) {
 }
 
 func auto_detect_and_read(event_chan chan *event_pack, patern string) {
-	//自动检测设备并读取 循环检测 自动管理设备插入移除
+	//detect devices automatically and read them, loops the detection, manages device insert and removal
 	devices := make(map[int]bool)
 	for {
 		select {
@@ -545,26 +544,26 @@ func auto_detect_and_read(event_chan chan *event_pack, patern string) {
 		default:
 			auto_detect_result := get_possible_device_indexes(devices)
 			devTypeFriendlyName := map[dev_type]string{
-				type_mouse:          "鼠标",
-				type_keyboard:       "键盘",
-				type_joystick:       "手柄",
-				type_touch_screen:   "触屏",
-				type_touch_pad:      "触摸板",
-				type_motion_sensors: "运动传感器",
-				type_unknown:        "未知",
+				type_mouse:          "mouse",
+				type_keyboard:       "keyboard",
+				type_joystick:       "gamepad",
+				type_touch_screen:   "touchscreen",
+				type_touch_pad:      "touchpad",
+				type_motion_sensors: "motion sensor",
+				type_unknown:        "unknown",
 			}
 			for index, devType := range auto_detect_result {
 				devName := get_dev_name_by_index(index)
 				if devName == uinput_keyboard_mouse_dev_name {
-					continue //跳过生成的虚拟设备
+					continue //skip generated virtual devices
 				}
 				re := regexp.MustCompile(patern)
 				if !re.MatchString(devName) {
-					// logger.Debugf("设备名称 %s 不匹配 %s", devName, patern)
+					// logger.Debugf("device name %s does not match %s", devName, patern)
 					continue
 				}
 				if devType == type_mouse || devType == type_keyboard || devType == type_joystick || devType == type_motion_sensors {
-					logger.Debugf("检测到设备 %s(/dev/input/event%d) : %s", devName, index, devTypeFriendlyName[devType])
+					logger.Debugf("detected device %s(/dev/input/event%d) : %s", devName, index, devTypeFriendlyName[devType])
 					localIndex := index
 					go func() {
 						devices[localIndex] = true
@@ -609,121 +608,121 @@ func main() {
 
 	var configPath *string = parser.String("c", "config", &argparse.Options{
 		Required: false,
-		Help:     "指定配置文件路径，如果不存在则会使用默认模板创建",
+		Help:     "config file path, a default template is used to create it if it does not exist",
 	})
 
 	var create_js_info *bool = parser.Flag("", "create-js-info", &argparse.Options{
 		Required: false,
 		Default:  false,
-		Help:     "创建手柄配置文件模式",
+		Help:     "create gamepad config file mode",
 	})
 
 	var patern *string = parser.String("", "pattern", &argparse.Options{
 		Required: false,
 		Default:  ".*",
-		Help:     "用于筛选设备名称的正则",
+		Help:     "regex used to filter device names",
 	})
 
 	var as_remote_control *string = parser.String("s", "sender", &argparse.Options{
 		Required: false,
 		Default:  "",
-		Help:     "发送本地事件到远程，输入 IP:PORT 例如 192.168.3.7:61069 或者仅输入IP使用默认端口61069",
+		Help:     "send local events to a remote host, enter IP:PORT e.g. 192.168.3.7:61069 or only the IP to use the default port 61069",
 	})
 
 	var control_mode *string = parser.String("m", "mode", &argparse.Options{
 		Required: false,
 		Default:  "uinput",
-		Help:     "触摸方案，可用控制模式:    \tuinput:\t\t使用uinput创建虚拟触屏  \tinputmanager:\t通过UDS控制安卓inputManager \thid:\t\t通过串口控制单片机模拟usb触屏  \totg:\t\t本机配置LinuxUSBgadget模拟usb触屏,设备文件为/dev/hidg0 \tdirect:\t\t直接写入设备真实触屏,需要root权限或者低版本安卓",
+		Help:     "touch scheme, available control modes:    \tuinput:\t\tcreate a virtual touchscreen with uinput  \tinputmanager:\tcontrol the Android inputManager over UDS \thid:\t\tcontrol a microcontroller emulating a USB touchscreen over serial  \totg:\t\temulate a USB touchscreen with Linux USB gadget on this device, device file is /dev/hidg0 \tdirect:\t\twrite straight to the real touchscreen, needs root or an old Android version",
 	})
 
 	var mixTouchDisabled *bool = parser.Flag("t", "disable-mix", &argparse.Options{
 		Required: false,
-		Help:     "关闭触屏混合,仅在uinput与inputmanager模式生效",
+		Help:     "turn touch mixing off, only takes effect in uinput and inputmanager mode",
 		Default:  false,
 	})
 
 	var inputTouchEventIndex *int = parser.Int("i", "input-touch-index", &argparse.Options{
 		Required: false,
 		Default:  -1,
-		Help:     "真实触屏设备index，在direct模式与触屏混合模式下指定真实触屏设备index,默认-1不指定",
+		Help:     "real touchscreen device index, selects the real touchscreen in direct mode and touch mixing mode, default -1 means not set",
 	})
 
 	var uinputMouseKeyboardDisabled *bool = parser.Flag("u", "disable-uinput", &argparse.Options{
 		Required: false,
-		Help:     "不再创建uinput鼠标键盘设备,仅在uinput、inputmanager与direct模式生效",
+		Help:     "do not create the uinput mouse and keyboard devices, only takes effect in uinput, inputmanager and direct mode",
 		Default:  false,
 	})
 
 	var usingInputManagerDisplayID *int = parser.Int("", "display-id", &argparse.Options{
 		Required: false,
 		Default:  0,
-		Help:     "显示器ID,仅inputmanager模式生效,多显示器情况下可控制额外的显示器",
+		Help:     "display ID, only for inputmanager mode, lets you control an extra display when there are several",
 	})
 
 	var usingHIDTouchTtyPath *string = parser.String("", "tty-path", &argparse.Options{
 		Required: false,
 		Default:  "",
-		Help:     "串口设备路径,hid模式下必须指定",
+		Help:     "serial device path, required in hid mode",
 	})
 
 	var usingDeviceRotation *int = parser.Int("", "rotation", &argparse.Options{
 		Required: false,
 		Default:  1,
-		Help:     "手动指定屏幕方向,仅在hid与otg模式下需要(建议使用-v)",
+		Help:     "set the screen orientation by hand, only needed in hid and otg mode (-v is recommended)",
 	})
 
 	var using_remote_control *bool = parser.Flag("r", "remote-control", &argparse.Options{
 		Required: false,
 		Default:  false,
-		Help:     "是否从UDP/uds接收远程事件",
+		Help:     "whether to receive remote events over UDP/uds",
 	})
 
 	var port *int = parser.Int("p", "port", &argparse.Options{
 		Required: false,
-		Help:     "指定监听远程事件的UDP端口号与控制后台端口",
+		Help:     "UDP port that listens for remote events and the control panel port",
 		Default:  61069,
 	})
 
 	var uds_address *string = parser.String("", "uds", &argparse.Options{
 		Required: false,
 		Default:  "@uds_mouse_keyboard_event_socket",
-		Help:     "监听的uds地址,默认@uds_mouse_keyboard_event_socket",
+		Help:     "uds address to listen on, default @uds_mouse_keyboard_event_socket",
 	})
 
 	var using_v_mouse *bool = parser.Flag("v", "v-mouse", &argparse.Options{
 		Required: false,
 		Default:  false,
-		Help:     "用触摸操作模拟鼠标,需要额光标外显示程序vPointer,同时可用于在hid与otg模式下获取屏幕方向",
+		Help:     "simulate a mouse with touch, needs the external cursor display program vPointer, can also be used to get the screen orientation in hid and otg mode",
 	})
 
 	var using_remote_v_mouse *string = parser.String("", "v-mouse-addr", &argparse.Options{
 		Required: false,
 		Default:  "",
-		Help:     "模拟光标显示程序地址,默认本机6533端口,输入IP:PORT,例如192.168.3.7:6533,或者仅输入IP使用默认端口6533",
+		Help:     "address of the simulated cursor display program, default is port 6533 on this device, enter IP:PORT e.g. 192.168.3.7:6533 or only the IP to use the default port 6533",
 	})
 
 	var external_screen *string = parser.String("e", "external-screen", &argparse.Options{
 		Required: false,
 		Default:  "",
-		Help:     "外接屏幕分辨率,格式: 宽x高 例如 3440x1440,用于hid和otg模式下的坐标缩放",
+		Help:     "external screen resolution, format: WxH e.g. 3440x1440, used for coordinate scaling in hid and otg mode",
 	})
 
 	var view_release_timeout *int = parser.Int("", "auto-release", &argparse.Options{
 		Required: false,
-		Help:     "触发视角自动释放所需的静止ms数,50ms为检查单位,置0禁用",
+		Help:     "stillness in ms that triggers the view auto release, checked in 50ms units, 0 disables it",
 		Default:  200,
 	})
 
 	var measure_sensitivity_mode *bool = parser.Flag("", "measure-mode", &argparse.Options{
 		Required: false,
 		Default:  false,
-		Help:     "显示视角移动像素计数,且可输入数值模拟滑动,方向键可微调,用于测试灵敏度",
+		Help:     "show the view movement pixel count, accepts a value to simulate a swipe, arrow keys fine tune it, used to test sensitivity",
 	})
 
 	var debug_mode *bool = parser.Flag("d", "debug-mode", &argparse.Options{
 		Required: false,
 		Default:  false,
-		Help:     "打印debug信息",
+		Help:     "print debug info",
 	})
 
 	err := parser.Parse(os.Args)
@@ -736,29 +735,29 @@ func main() {
 		go_build_version = "DEV"
 	}
 	uinput_keyboard_mouse_dev_name = fmt.Sprintf("EVO80_Keyboard_%s", go_build_version)
-	logger.Infof("当前构建版本: %v", go_build_version)
+	logger.Infof("current build version: %v", go_build_version)
 
-	// 解析外接屏幕参数
+	// parse the external screen parameters
 	if *external_screen != "" {
 		parts := strings.Split(*external_screen, "x")
 		if len(parts) != 2 {
-			logger.Errorf("外接屏幕参数格式错误,应为 宽x高 例如 3440x1440")
+			logger.Errorf("bad external screen parameter format, should be WxH e.g. 3440x1440")
 			os.Exit(1)
 		}
 		w, err := strconv.Atoi(parts[0])
 		if err != nil || w <= 0 {
-			logger.Errorf("外接屏幕宽度参数错误: %s", parts[0])
+			logger.Errorf("bad external screen width parameter: %s", parts[0])
 			os.Exit(1)
 		}
 		h, err := strconv.Atoi(parts[1])
 		if err != nil || h <= 0 {
-			logger.Errorf("外接屏幕高度参数错误: %s", parts[1])
+			logger.Errorf("bad external screen height parameter: %s", parts[1])
 			os.Exit(1)
 		}
 		global_external_screen_x = int32(w)
 		global_external_screen_y = int32(h)
 		global_external_screen_scale_enabled = true
-		logger.Infof("外接屏幕模式已启用: %dx%d", w, h)
+		logger.Infof("external screen mode enabled: %dx%d", w, h)
 	}
 
 	if *debug_mode {
@@ -768,7 +767,7 @@ func main() {
 	//=====================================================================================================================================
 	if *create_js_info {
 		//=================================================================================================================================
-		// 创建手柄配置文件部分
+		// create gamepad config file part
 		auto_detect_result := get_possible_device_indexes(make(map[int]bool))
 		js_events := make([]int, 0)
 		for index, devType := range auto_detect_result {
@@ -780,18 +779,18 @@ func main() {
 			create_js_info_file(js_events[0])
 		} else {
 			if len(js_events) == 0 {
-				logger.Error("未检测到手柄")
+				logger.Error("no gamepad detected")
 			} else {
-				logger.Infof("检测到多个手柄")
+				logger.Infof("several gamepads detected")
 				for index, EventIndex := range js_events {
 					devName := get_dev_name_by_index(EventIndex)
 					logger.Infof("[%d] %s (/dev/input/event%d)", index, devName, EventIndex)
 				}
-				logger.Infof("请输入要创建配置文件的手柄索引")
+				logger.Infof("enter the index of the gamepad to create a config file for")
 				var js_index int
 				fmt.Scanln(&js_index)
 				if js_index < 0 || js_index >= len(js_events) {
-					logger.Errorf("输入的手柄索引 %d 无效", js_index)
+					logger.Errorf("entered gamepad index %d is invalid", js_index)
 					return
 				}
 				create_js_info_file(js_events[js_index])
@@ -801,14 +800,14 @@ func main() {
 		//=================================================================================================================================
 	} else if *as_remote_control != "" {
 		//=================================================================================================================================
-		// 远程事件发送器部分
+		// remote event sender part
 		ip, port, err := parseSenderAddress(*as_remote_control, 61069)
 		if err != nil {
-			logger.Errorf("解析发送地址失败: %v", err)
+			logger.Errorf("failed to parse the send address: %v", err)
 			return
 		}
-		logger.Infof("启动远程事件发送器 目标地址 %s:%d", ip, port)
-		events_ch := make(chan *event_pack) //主要设备事件管道
+		logger.Infof("starting the remote event sender, target address %s:%d", ip, port)
+		events_ch := make(chan *event_pack) //main device event pipe
 		go auto_detect_and_read(events_ch, *patern)
 		conn, err := net.DialUDP("udp", nil, &net.UDPAddr{
 			IP:   net.ParseIP(ip),
@@ -829,7 +828,7 @@ func main() {
 				case <-global_close_signal:
 					return
 				case <-ticker.C:
-					logger.Debugf("发送频率: %d Pack/s 发送数据量: %d B/s\r", pack_count, pack_size)
+					logger.Debugf("send rate: %d Pack/s data sent: %d B/s\r", pack_count, pack_size)
 					pack_count = 0
 					pack_size = 0
 				}
@@ -873,43 +872,43 @@ func main() {
 		case "inputmanager":
 		case "hid":
 			if *usingHIDTouchTtyPath == "" {
-				logger.Error("使用hid模式需要使用--tty-path参数指定串口设备路径")
+				logger.Error("hid mode needs the --tty-path argument to set the serial device path")
 				os.Exit(1)
 			}
 		case "otg":
 		case "direct":
 		default:
-			logger.Errorf("未知模式%s,可用模式:uinput,inputmanager,hid,otg,direct", *control_mode)
+			logger.Errorf("unknown mode %s, available modes:uinput,inputmanager,hid,otg,direct", *control_mode)
 			os.Exit(1)
 		}
 
 		if *configPath == "" {
-			logger.Warn("未指定配置文件，使用默认配置文件")
+			logger.Warn("no config file given, using the default config file")
 			exePath, _ := os.Executable()
 			exeDir := filepath.Dir(exePath)
 			*configPath = filepath.Join(exeDir, "default.json")
 		}
 		if !fileExists(*configPath) {
 			bytes, _ := configs.ReadFile("configs/EXAMPLE.JSON")
-			logger.Infof("已从模板创建配置文件:%v", *configPath)
+			logger.Infof("config file created from the template:%v", *configPath)
 			os.WriteFile(*configPath, bytes, 0644)
 		}
-		logger.Infof("使用配置文件: %v", *configPath)
+		logger.Infof("using config file: %v", *configPath)
 		//=================================================================================================================================
-		main_events_ch := make(chan *event_pack)                       //主要设备事件管道
-		mix_touch_event_ch := make(chan *event_pack)                   //触屏设备事件管道
-		u_input_control_ch := make(chan *u_input_control_pack)         //uinput控制键鼠的事件管道
-		fileted_u_input_control_ch := make(chan *u_input_control_pack) //v-mouse下过滤拦截事件后的管道,如果不使用vmouse 则fileted_u_input_control_ch直接连接到u_input_control_ch
+		main_events_ch := make(chan *event_pack)                       //main device event pipe
+		mix_touch_event_ch := make(chan *event_pack)                   //touchscreen device event pipe
+		u_input_control_ch := make(chan *u_input_control_pack)         //event pipe for the uinput mouse and keyboard control
+		fileted_u_input_control_ch := make(chan *u_input_control_pack) //pipe after v-mouse has filtered and intercepted events, if vmouse is not used fileted_u_input_control_ch connects straight to u_input_control_ch
 
 		go auto_detect_and_read(main_events_ch, *patern)
 		if !*mixTouchDisabled && (*control_mode == "uinput" || *control_mode == "inputmanager") {
 			if *inputTouchEventIndex >= 0 {
-				logger.Warnf("指定了真实触屏设备 /dev/input/event%d,将忽略其他触屏设备", *inputTouchEventIndex)
+				logger.Warnf("real touchscreen device /dev/input/event%d given, other touchscreen devices will be ignored", *inputTouchEventIndex)
 				go touch_dev_reader(mix_touch_event_ch, *inputTouchEventIndex)
 			} else {
 				for index, devType := range get_possible_device_indexes(make(map[int]bool)) {
 					if devType == type_touch_screen {
-						logger.Infof("启用触屏混合 %s(/dev/input/event%d)", get_dev_name_by_index(index), index)
+						logger.Infof("touch mixing enabled %s(/dev/input/event%d)", get_dev_name_by_index(index), index)
 						go touch_dev_reader(mix_touch_event_ch, index)
 						// break
 					}
@@ -921,7 +920,7 @@ func main() {
 
 		switch *control_mode {
 		case "uinput":
-			logger.Info("触屏控制将使用uinput在本机处理")
+			logger.Info("touch control will use uinput on this device")
 			if *uinputMouseKeyboardDisabled {
 				go (func() {
 					for {
@@ -937,7 +936,7 @@ func main() {
 			}
 			touch_control_func = handel_touch_using_uinput_touch()
 		case "inputmanager":
-			logger.Info("触屏控制将使用inputManager在本机处理")
+			logger.Info("touch control will use inputManager on this device")
 			if *uinputMouseKeyboardDisabled {
 				go (func() {
 					for {
@@ -955,15 +954,15 @@ func main() {
 		case "hid":
 			global_is_wordking_remote = true
 			if *usingDeviceRotation < 0 || *usingDeviceRotation > 3 {
-				logger.Error("旋转参数错误 可用选值有 0(竖屏) 1(横屏) 2(反向竖屏) 3(反向横屏)")
+				logger.Error("bad rotation parameter, valid values are 0(portrait) 1(landscape) 2(reverse portrait) 3(reverse landscape)")
 				return
 			}
-			logger.Info("触屏控制将使用串口控制外接的HID设备发送至主机")
-			logger.Infof("串口路径：%s", *usingHIDTouchTtyPath)
-			logger.Infof("触屏方向：%d", *usingDeviceRotation)
+			logger.Info("touch control will use the serial port to drive an external HID device that sends to the host")
+			logger.Infof("serial path: %s", *usingHIDTouchTtyPath)
+			logger.Infof("touch orientation: %d", *usingDeviceRotation)
 			port, err := OpenSerialWritePipe(*usingHIDTouchTtyPath, 115200)
 			if err != nil {
-				logger.Errorf("无法打开串口: %v", err)
+				logger.Errorf("cannot open the serial port: %v", err)
 				os.Exit(1)
 			}
 			go (func() {
@@ -978,8 +977,8 @@ func main() {
 			touch_control_func = handel_touch_using_hid_manager(port)
 		case "otg":
 			global_is_wordking_remote = true
-			logger.Info("触屏控制将使用本机模拟为HID设备发送至主机")
-			logger.Infof("触屏方向：%d", *usingDeviceRotation)
+			logger.Info("touch control will emulate an HID device on this device that sends to the host")
+			logger.Infof("touch orientation: %d", *usingDeviceRotation)
 			global_device_orientation = int32(*usingDeviceRotation)
 			touch_control_func = handel_touch_using_otg_manager()
 			go (func() {
@@ -1005,15 +1004,15 @@ func main() {
 			} else {
 				go handel_u_input_mouse_keyboard(fileted_u_input_control_ch)
 			}
-			logger.Info("触屏控制将使用直接写入真实设备文件")
+			logger.Info("touch control will write straight to the real device file")
 			var direct_touch_index int
 			if *inputTouchEventIndex >= 0 {
-				logger.Infof("指定了真实触屏设备 /dev/input/event%d,将直接写入该设备", *inputTouchEventIndex)
+				logger.Infof("real touchscreen device /dev/input/event%d given, it will be written to directly", *inputTouchEventIndex)
 				direct_touch_index = *inputTouchEventIndex
 			} else {
 				for index, devType := range get_possible_device_indexes(make(map[int]bool)) {
 					if devType == type_touch_screen {
-						logger.Infof("将会直接写入触屏 %s(/dev/input/event%d)", get_dev_name_by_index(index), index)
+						logger.Infof("will write straight to the touchscreen %s(/dev/input/event%d)", get_dev_name_by_index(index), index)
 						direct_touch_index = index
 						break
 					}
@@ -1021,12 +1020,12 @@ func main() {
 			}
 			touch_control_func = handel_touch_using_direct_touch(direct_touch_index)
 		default:
-			logger.Errorf("未知模式%s,可用模式:uinput,inputmanager,hid,otg,direct", *control_mode)
+			logger.Errorf("unknown mode %s, available modes:uinput,inputmanager,hid,otg,direct", *control_mode)
 			os.Exit(1)
 		}
 		pm, _ := InitPluginManager()
 
-		map_switch_signal := make(chan bool) //通知虚拟鼠标当前为鼠标还是映射模式
+		map_switch_signal := make(chan bool) //tell the virtual mouse whether it is in mouse or mapping mode
 
 		touchHandler := InitTouchHandler(
 			*configPath,
@@ -1037,7 +1036,7 @@ func main() {
 			*measure_sensitivity_mode,
 			pm,
 		)
-		if !global_is_wordking_remote { //只有本机运行的时候 才有必要开启触屏混合
+		if !global_is_wordking_remote { //touch mixing is only useful when running on this device
 			go touchHandler.mix_touch(mix_touch_event_ch)
 			if !*using_v_mouse {
 				go listen_device_orientation()
@@ -1054,7 +1053,7 @@ func main() {
 			if *using_remote_v_mouse != "" {
 				s_ip, s_port, err := parseSenderAddress(*using_remote_v_mouse, 6533)
 				if err != nil {
-					logger.Errorf("解析模拟光标显示程序地址失败: %v", err)
+					logger.Errorf("failed to parse the simulated cursor display program address: %v", err)
 					return
 				}
 				ip = net.ParseIP(s_ip)
@@ -1086,12 +1085,12 @@ func main() {
 		if *measure_sensitivity_mode {
 			go stdin_control_view_move(touchHandler)
 		}
-		go serve(*port, *configPath, touchHandler.reloadConfigure, pm) //启动服务器
+		go serve(*port, *configPath, touchHandler.reloadConfigure, pm) //start the server
 		exitChan := make(chan os.Signal, 1)
 		signal.Notify(exitChan, os.Interrupt, syscall.SIGTERM)
 		<-exitChan
 		close(global_close_signal)
-		logger.Info("已停止")
+		logger.Info("stopped")
 		time.Sleep(time.Millisecond * 40)
 	}
 }

@@ -97,7 +97,7 @@ func get_abs_map(abs map[evdev.AbsoluteType]evdev.Axis, pack_ch chan *event_pack
 	used[16] = true
 	used[17] = true
 	if !LT_RT_BTN {
-		logger.Info("按下左扳机")
+		logger.Info("left trigger pressed")
 		for {
 			code := get_abs_meet_range(abs, pack_ch, 0.99)
 			if !used[code] {
@@ -106,7 +106,7 @@ func get_abs_map(abs map[evdev.AbsoluteType]evdev.Axis, pack_ch chan *event_pack
 				break
 			}
 		}
-		logger.Info("按下右扳机")
+		logger.Info("right trigger pressed")
 		for {
 			code := get_abs_meet_range(abs, pack_ch, 0.99)
 			if !used[code] {
@@ -118,9 +118,9 @@ func get_abs_map(abs map[evdev.AbsoluteType]evdev.Axis, pack_ch chan *event_pack
 	}
 	for _, axis := range []string{"LS", "RS"} {
 		if axis == "LS" {
-			logger.Info("左摇杆向下拉")
+			logger.Info("left stick pulled down")
 		} else {
-			logger.Info("右摇杆向下拉")
+			logger.Info("right stick pulled down")
 		}
 		for {
 			code := get_abs_meet_range(abs, pack_ch, 0.99)
@@ -131,9 +131,9 @@ func get_abs_map(abs map[evdev.AbsoluteType]evdev.Axis, pack_ch chan *event_pack
 			}
 		}
 		if axis == "LS" {
-			logger.Info("左摇杆向右拉")
+			logger.Info("left stick pulled right")
 		} else {
-			logger.Info("右摇杆向右拉")
+			logger.Info("right stick pulled right")
 		}
 		for {
 			code := get_abs_meet_range(abs, pack_ch, 0.99)
@@ -151,7 +151,7 @@ func create_js_info_file(index int) {
 	dev_path := fmt.Sprintf("/dev/input/event%d", index)
 	fd, err := os.OpenFile(dev_path, os.O_RDONLY, 0)
 	if err != nil {
-		logger.Errorf("打开设备文件失败, %v", err)
+		logger.Errorf("failed to open device file, %v", err)
 		return
 	}
 	d := evdev.Open(fd)
@@ -162,7 +162,7 @@ func create_js_info_file(index int) {
 	dev_name := d.Name()
 	abs := d.AbsoluteTypes()
 	keys := d.KeyTypes()
-	logger.Infof("找到设备 : %s", dev_name)
+	logger.Infof("found device : %s", dev_name)
 	for k, v := range abs {
 		logger.Infof("Absolute : %s\t(%d,%d)", abs_type_friendly_mame[uint16(k)], v.Min, v.Max)
 	}
@@ -199,7 +199,7 @@ func create_js_info_file(index int) {
 	if HAT0X_ok && HAT0Y_ok {
 		output.SetPath([]string{"ABS", "16"}, create_abs_rec("HAT0X", HAT0X.Min, HAT0X.Max))
 		output.SetPath([]string{"ABS", "17"}, create_abs_rec("HAT0Y", HAT0Y.Min, HAT0Y.Max))
-		if len(abs) == 6 { //四个轴+DPAD两个 则需要LT_RT_按键
+		if len(abs) == 6 { //four axes + two DPAD axes need LT_RT_ keys
 			LT_RT_BTN = true
 		}
 	} else if keys[0x220] && keys[0x221] && keys[0x222] && keys[0x223] {
@@ -207,11 +207,11 @@ func create_js_info_file(index int) {
 		output.SetPath([]string{"BTN", "545"}, "BTN_DPAD_DOWN")
 		output.SetPath([]string{"BTN", "546"}, "BTN_DPAD_LEFT")
 		output.SetPath([]string{"BTN", "547"}, "BTN_DPAD_RIGHT")
-		if len(abs) == 4 { //四个轴 则需要LT_RT_按键
+		if len(abs) == 4 { //four axes need LT_RT_ keys
 			LT_RT_BTN = true
 		}
 	} else {
-		logger.Warnf("未知DPAD种类 : %s", dev_name)
+		logger.Warnf("unknown DPAD kind : %s", dev_name)
 		need_keys = append(need_keys, "BTN_DPAD_UP", "BTN_DPAD_DOWN", "BTN_DPAD_LEFT", "BTN_DPAD_RIGHT")
 	}
 
@@ -222,13 +222,13 @@ func create_js_info_file(index int) {
 	mapped := make(map[uint16]bool)
 
 	for _, key_name := range need_keys {
-		logger.Infof("正在设置 %s , 请按下对应的按键 , 按下已设置的按键的可跳过", key_name)
+		logger.Infof("setting %s , press the matching key , press an already assigned key to skip", key_name)
 		userKey := get_key(pack_ch)
 		if mapped[userKey] {
-			logger.Warnf("跳过%s ", key_name)
+			logger.Warnf("skipped %s ", key_name)
 		} else {
 			mapped[userKey] = true
-			logger.Infof("设置 %s 为 %d", key_name, userKey)
+			logger.Infof("set %s to %d", key_name, userKey)
 			output.SetPath([]string{"BTN", fmt.Sprintf("%d", userKey)}, key_name)
 		}
 	}

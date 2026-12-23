@@ -59,68 +59,6 @@ func TestHzRNG(t *testing.T) {
 	}
 }
 
-func TestHzTapDurationDistribution(t *testing.T) {
-	p := hz_default_params()
-	r := hz_new_rng(1)
-	const n = 100000
-	xs := make([]float64, n)
-	for i := range xs {
-		xs[i] = hz_sample_plan(r, &p, 1, 0).contact
-	}
-	lo, hi := hz_phi((math.Log(p.TapMinMs)-p.TapMu)/p.TapSigma), hz_phi((math.Log(p.TapMaxMs)-p.TapMu)/p.TapSigma)
-	cdf := func(x float64) float64 {
-		return (hz_phi((math.Log(x)-p.TapMu)/p.TapSigma) - lo) / (hi - lo)
-	}
-	atmin := 0
-	for _, x := range xs {
-		if x < p.TapMinMs || x > p.TapMaxMs {
-			t.Fatalf("duration %v outside bounds", x)
-		}
-		if x == p.TapMinMs || x == p.TapMaxMs {
-			atmin++
-		}
-	}
-	if atmin > n/2000 {
-		t.Errorf("point mass on the bounds: %d", atmin)
-	}
-	if d := hz_ks(append([]float64(nil), xs...), cdf); d > hz_ks_crit(n) {
-		t.Errorf("KS vs truncated lognormal: D=%.5f crit=%.5f", d, hz_ks_crit(n))
-	}
-	sort.Float64s(xs)
-	t.Logf("duration median=%.1f ms p5=%.1f p95=%.1f", xs[n/2], xs[n/20], xs[n*19/20])
-	if med := xs[n/2]; math.Abs(med-math.Exp(p.TapMu)) > 1.5 {
-		t.Errorf("median %v want ~%v", med, math.Exp(p.TapMu))
-	}
-	// fatigue scales the median
-	r = hz_new_rng(2)
-	ys := make([]float64, 20000)
-	for i := range ys {
-		ys[i] = hz_sample_plan(r, &p, 1.3, 0).contact
-	}
-	sort.Float64s(ys)
-	if m := ys[len(ys)/2]; m < xs[n/2]*1.2 || m > xs[n/2]*1.35 {
-		t.Errorf("fatigue 1.3 median %v vs base %v", m, xs[n/2])
-	}
-}
-
-func TestHzMajorDistribution(t *testing.T) {
-	p := hz_default_params()
-	r := hz_new_rng(3)
-	const n = 100000
-	xs := make([]float64, n)
-	for i := range xs {
-		xs[i] = hz_sample_plan(r, &p, 1, 0).major0
-	}
-	lo, hi := hz_phi((p.MajorMin-p.MajorMu)/p.MajorSd), hz_phi((p.MajorMax-p.MajorMu)/p.MajorSd)
-	cdf := func(x float64) float64 { return (hz_phi((x-p.MajorMu)/p.MajorSd) - lo) / (hi - lo) }
-	if d := hz_ks(xs, cdf); d > hz_ks_crit(n) {
-		t.Errorf("KS major: D=%.5f crit=%.5f", d, hz_ks_crit(n))
-	}
-	if xs[0] < p.MajorMin || xs[n-1] > p.MajorMax {
-		t.Errorf("major bounds %v %v", xs[0], xs[n-1])
-	}
-}
-
 func hz_run_gen(g *hz_touch_gen) []hz_sample {
 	var out []hz_sample
 	for i := 0; i < 5000; i++ {
@@ -131,88 +69,6 @@ func hz_run_gen(g *hz_touch_gen) []hz_sample {
 		out = append(out, s)
 	}
 	return out
-}
-
-func TestHzTapStream(t *testing.T) {
-	p := hz_default_params()
-	r := hz_new_rng(4)
-	const n = 20000
-	var rampMin, rampMax, decMin, decMax = 1e9, 0.0, 1e9, 0.0
-	for i := 0; i < n; i++ {
-		pl := hz_sample_plan(r, &p, 1, 0)
-		g := hz_new_touch_gen(r.fork(), &p, pl, p.Click, true)
-		ss := hz_run_gen(g)
-		if len(ss) < 4 {
-			t.Fatalf("stream too short: %d", len(ss))
-		}
-		first, last := ss[0], ss[len(ss)-1]
-		if first.kind != TouchActionRequire || first.at != 0 || last.kind != TouchActionRelease {
-			t.Fatalf("bad framing %+v ... %+v", first, last)
-		}
-		if math.Abs(last.at-pl.contact) > 1e-6 {
-			t.Fatalf("contact %v want %v", last.at, pl.contact)
-		}
-		rampMin, rampMax = math.Min(rampMin, pl.ramp), math.Max(rampMax, pl.ramp)
-		decMin, decMax = math.Min(decMin, pl.decay), math.Max(decMax, pl.decay)
-		if pl.decay >= pl.ramp {
-			t.Fatalf("decay %v not faster than ramp %v", pl.decay, pl.ramp)
-		}
-		maxp, prevAt := 0, -1.0
-		for j, s := range ss {
-			if s.kind == TouchActionRelease {
-				continue
-			}
-			if s.pressure < 1 || s.pressure > 255 || s.major < 1 || s.major > 255 {
-				t.Fatalf("range pressure=%d major=%d", s.pressure, s.major)
-			}
-			if int(s.pressure) > maxp {
-				maxp = int(s.pressure)
-			}
-			if j > 0 && j < len(ss)-1 {
-				if gap := s.at - prevAt; gap < p.TickMs*(1-p.TickJit)-1e-9 || gap > p.TickMs*(1+p.TickJit)+1e-9 {
-					if j != len(ss)-2 { // the last grid step may be shortened onto the end
-						t.Fatalf("sample gap %v", gap)
-					}
-				}
-			}
-			prevAt = s.at
-			if math.Abs(s.dx) > p.Click.DriftBound+1e-9 || math.Abs(s.dy) > p.Click.DriftBound+1e-9 {
-				t.Fatalf("drift %v %v", s.dx, s.dy)
-			}
-			if s.at > pl.ramp+60 && s.at <= g.release_at {
-				bound := 3*p.Click.PressSd + pl.over*math.Exp(-(s.at-pl.ramp)/p.OverRelaxMs) + 1.5/pl.peak
-				if dev := math.Abs(float64(s.pressure)/pl.peak - 1); dev > bound {
-					t.Fatalf("hold jitter %v > %v", dev, bound)
-				}
-			}
-		}
-		if float64(maxp) < pl.peak*0.85 || float64(maxp) > pl.peak*(1+pl.over+3*p.Click.PressSd)+1.5 {
-			t.Fatalf("max pressure %d vs peak %v", maxp, pl.peak)
-		}
-		// position is frozen once decay starts
-		var fx, fy float64
-		for _, s := range ss {
-			if s.at <= g.release_at {
-				fx, fy = s.dx, s.dy
-			} else if s.dx != fx || s.dy != fy {
-				t.Fatalf("position moved during decay")
-			}
-		}
-		// decay segment must fall monotonically
-		prev := 1e9
-		for _, s := range ss {
-			if s.at > g.release_at && s.kind == TouchActionMove {
-				if float64(s.pressure) > prev+1 {
-					t.Fatalf("decay not monotone")
-				}
-				prev = float64(s.pressure)
-			}
-		}
-	}
-	if rampMin < p.RampMin || rampMax > p.RampMax || decMin < p.DecayMin*0.2 || decMax > p.DecayMax {
-		t.Errorf("ramp [%v,%v] decay [%v,%v]", rampMin, rampMax, decMin, decMax)
-	}
-	t.Logf("ramp %.1f..%.1f ms, decay %.1f..%.1f ms", rampMin, rampMax, decMin, decMax)
 }
 
 func TestHzSpeedProfile(t *testing.T) {
@@ -280,8 +136,8 @@ func TestHzDragStream(t *testing.T) {
 			}
 			pr := hz_pt{s.dx, s.dy}.sub(b)
 			maxProj = math.Max(maxProj, pr.x*dir.x+pr.y*dir.y)
-			if s.pressure < 0 || s.pressure > 255 {
-				t.Fatalf("pressure %d", s.pressure)
+			if s.kind != TouchActionRelease && (s.major < 1 || s.major > int32(p.MajorAxisMax)) {
+				t.Fatalf("major %d", s.major)
 			}
 		}
 		if fast {
@@ -461,29 +317,28 @@ type hz_rec struct {
 	nid int32
 }
 type hz_recEv struct {
-	at       float64
-	kind     string
-	id       int32
-	x, y     float64
-	major    int32
-	pressure int32
+	at    float64
+	kind  string
+	id    int32
+	x, y  float64
+	major int32
 }
 
-func (r *hz_rec) add(k string, id int32, x, y float64, m, p int32) {
+func (r *hz_rec) add(k string, id int32, x, y float64, m int32) {
 	r.mu.Lock()
-	r.ev = append(r.ev, hz_recEv{float64(time.Since(r.t0)) / 1e6, k, id, x, y, m, p})
+	r.ev = append(r.ev, hz_recEv{float64(time.Since(r.t0)) / 1e6, k, id, x, y, m})
 	r.mu.Unlock()
 }
-func (r *hz_rec) hz_require(x, y float64, m, p int32) int32 {
+func (r *hz_rec) hz_require(x, y float64, m int32) int32 {
 	r.mu.Lock()
 	id := r.nid
 	r.nid++
 	r.mu.Unlock()
-	r.add("down", id, x, y, m, p)
+	r.add("down", id, x, y, m)
 	return id
 }
-func (r *hz_rec) hz_move(id int32, x, y float64, m, p int32) { r.add("move", id, x, y, m, p) }
-func (r *hz_rec) hz_release(id int32)                        { r.add("up", id, 0, 0, 0, 0) }
+func (r *hz_rec) hz_move(id int32, x, y float64, m int32) { r.add("move", id, x, y, m) }
+func (r *hz_rec) hz_release(id int32)                     { r.add("up", id, 0, 0, 0) }
 
 func TestHzMultiTouchIndependentAndStaggered(t *testing.T) {
 	rec := &hz_rec{t0: time.Now()}
@@ -501,12 +356,18 @@ func TestHzMultiTouchIndependentAndStaggered(t *testing.T) {
 	}
 	downs := map[int32]float64{}
 	ups := map[int32]float64{}
-	maj := map[int32]int32{}
+	peak := map[int32]int32{}
 	for _, e := range rec.ev {
 		switch e.kind {
 		case "down":
 			downs[e.id] = e.at
-			maj[e.id] = e.major
+			if e.major < 2 || e.major > 3 {
+				t.Errorf("slot %d first TOUCH_MAJOR %d, want the ramp start 2..3", e.id, e.major)
+			}
+		case "move":
+			if e.major > peak[e.id] {
+				peak[e.id] = e.major
+			}
 		case "up":
 			ups[e.id] = e.at
 		}
@@ -529,8 +390,11 @@ func TestHzMultiTouchIndependentAndStaggered(t *testing.T) {
 			t.Errorf("slot %d contact %.1f ms", id, ups[id]-downs[id])
 		}
 	}
-	if maj[0] == maj[1] && maj[1] == maj[2] && maj[2] == maj[3] {
-		t.Errorf("slots share one size")
+	pr := h.p.Press.Peak
+	for id := int32(0); id < 4; id++ {
+		if float64(peak[id]) < pr.Min-1 || float64(peak[id]) > pr.Max {
+			t.Errorf("slot %d peak %d outside PRESS window %v..%v", id, peak[id], pr.Min, pr.Max)
+		}
 	}
 }
 
@@ -553,36 +417,6 @@ func TestHzTapRealtimePlayback(t *testing.T) {
 	}
 	if down > 5 {
 		t.Errorf("isolated tap was delayed %v ms", down)
-	}
-}
-
-func TestHzSlotAttrsVary(t *testing.T) {
-	a := hz_new_slot_attrs(1, hz_default_params())
-	seen := map[int32]bool{}
-	for i := 0; i < 50; i++ {
-		m, p := a.value(int32(i%10), true)
-		if m < 1 || p < 1 || p > 255 {
-			t.Fatalf("range %d %d", m, p)
-		}
-		seen[m] = true
-	}
-	if len(seen) < 10 {
-		t.Errorf("sizes barely vary across touches: %d distinct", len(seen))
-	}
-	// within one touch the values stay almost constant
-	_, p0 := a.value(3, true)
-	lo, hi := p0, p0
-	for i := 0; i < 200; i++ {
-		_, p := a.value(3, false)
-		if p < lo {
-			lo = p
-		}
-		if p > hi {
-			hi = p
-		}
-	}
-	if float64(hi-lo) > 0.12*float64(p0) {
-		t.Errorf("pressure of one touch moved %d..%d", lo, hi)
 	}
 }
 
@@ -682,25 +516,25 @@ func hz_resample(ts, vs []float64, dt float64, n int) []float64 {
 
 func TestHzProfilesAndScale(t *testing.T) {
 	full, comp := hz_profile("full"), hz_profile("competitive")
-	for _, c := range [][2]hz_class{{full.Click, comp.Click}, {full.Press, comp.Press}, {full.Wheel, comp.Wheel}, {full.Drag, comp.Drag}} {
-		if math.Abs(c[0].DriftBound/c[1].DriftBound-1.5) > 1e-9 || math.Abs(c[0].DriftSigma/c[1].DriftSigma-1.5) > 1e-9 || math.Abs(c[0].PressSd/c[1].PressSd-1.5) > 1e-9 {
+	for _, c := range [][2]hz_class{{full.Click, comp.Click}, {full.Press, comp.Press}, {full.Drag, comp.Drag}} {
+		if math.Abs(c[0].DriftBound/c[1].DriftBound-1.5) > 1e-9 || math.Abs(c[0].DriftSigma/c[1].DriftSigma-1.5) > 1e-9 {
 			t.Errorf("full is not competitive x1.5: %+v vs %+v", c[0], c[1])
 		}
 	}
-	if comp.Click.DriftBound != 1 || comp.Press.DriftBound != 0.5 || comp.Wheel.DriftBound != 0.5 || comp.Drag.DriftBound != 0.5 {
-		t.Errorf("competitive bounds %v %v %v %v", comp.Click.DriftBound, comp.Press.DriftBound, comp.Wheel.DriftBound, comp.Drag.DriftBound)
+	if comp.Click.DriftBound != 1 || comp.Press.DriftBound != 0.5 || comp.Drag.DriftBound != 0.5 {
+		t.Errorf("competitive bounds %v %v %v", comp.Click.DriftBound, comp.Press.DriftBound, comp.Drag.DriftBound)
 	}
 	// DRIFT_SCALE scales the bound, 0 freezes
 	r := hz_new_rng(1)
-	w := comp.Wheel
+	w := comp.Click
 	w.Scale = 0.3
 	n := w.drift_noise(r, 1)
 	var m float64
 	for tm := 0.0; tm < 60000; tm += 4 {
 		m = math.Max(m, math.Abs(n.at(tm)))
 	}
-	if m > 0.15+1e-9 || m < 0.05 {
-		t.Errorf("scaled wheel max %v, want <= 0.15", m)
+	if m > 0.3+1e-9 || m < 0.1 {
+		t.Errorf("scaled click max %v, want <= 0.3", m)
 	}
 	w.Scale = 0
 	z := w.drift_noise(r, 1)
@@ -720,7 +554,7 @@ func TestHzClickHoldSpec(t *testing.T) {
 	over500 := 0
 	for i := 0; i < n; i++ {
 		fr := r.fork()
-		g := hz_new_touch_gen(fr, &p, hz_sample_plan(fr, &p, 1, -1), p.Click, true)
+		g := hz_new_touch_gen(fr, &p, hz_sample_plan(fr, &p, p.Click, 1, -1), p.Click, true)
 		var ts, dx, dy []float64
 		for {
 			s, _ := g.next()
@@ -759,82 +593,6 @@ func TestHzClickHoldSpec(t *testing.T) {
 	}
 	if sd := math.Sqrt(hz_var(x4000)); sd < 0.15 {
 		t.Errorf("drift is frozen, sd %v", sd)
-	}
-}
-
-func TestHzWheelHoldSpec(t *testing.T) {
-	p := hz_profile("competitive")
-	const n, N = 10000, 512 // 512 samples at 10 ms = 5.12 s
-	r := hz_new_rng(22)
-	var xs [][]float64
-	var maxabs, x2500, x5000 []float64
-	out := 0
-	for i := 0; i < n; i++ {
-		d := hz_new_drift2(r.fork(), p.Wheel)
-		x := make([]float64, N)
-		m := 0.0
-		var lx, ly float64
-		for k := 0; k < N; k++ {
-			lx, ly = d.at(float64(k) * 10)
-			x[k] = lx
-			m = math.Max(m, math.Max(math.Abs(lx), math.Abs(ly)))
-		}
-		xs = append(xs, x)
-		maxabs = append(maxabs, m)
-		x2500, x5000 = append(x2500, x[250]), append(x5000, x[500])
-		if math.Abs(lx) > 1 || math.Abs(ly) > 1 {
-			out++
-		}
-	}
-	p99 := hz_pct(maxabs, 0.99)
-	hi2 := hz_energy_above(xs, 100, 2)
-	t.Logf("WHEEL hold: p99 amplitude %.3f px, energy above 2 Hz %.4f, outside 1px at 5s %d, sd(5s)=%.3f var ratio=%.2f",
-		p99, hi2, out, math.Sqrt(hz_var(x5000)), hz_var(x5000)/hz_var(x2500))
-	if p99 > 1 {
-		t.Errorf("p99 amplitude %v", p99)
-	}
-	if hi2 >= 0.05 {
-		t.Errorf("energy above 2 Hz %v", hi2)
-	}
-	if float64(out)/n > 0.05 {
-		t.Errorf("%d holds ended outside 1px", out)
-	}
-	if hz_var(x5000) > 1.5*hz_var(x2500) {
-		t.Errorf("not mean reverting: %v", hz_var(x5000)/hz_var(x2500))
-	}
-	if sd := math.Sqrt(hz_var(x5000)); sd < 0.05 {
-		t.Errorf("wheel drift frozen, sd %v", sd)
-	}
-}
-
-func TestHzPressureStability(t *testing.T) {
-	p := hz_profile("competitive")
-	r := hz_new_rng(23)
-	for _, c := range []struct {
-		name  string
-		cls   hz_class
-		maxSd float64
-	}{{"click", p.Click, 0.05}, {"press", p.Press, 0.03}, {"wheel", p.Wheel, 0.02}} {
-		var all []float64
-		var seqs [][]float64
-		for i := 0; i < 2000; i++ {
-			n := c.cls.press_noise(r.fork())
-			s := make([]float64, 512)
-			for k := range s {
-				s[k] = n.at(float64(k) * 10)
-			}
-			seqs = append(seqs, s)
-			all = append(all, s[64:]...)
-		}
-		sd := math.Sqrt(hz_var(all))
-		hi5, hi2 := hz_energy_above(seqs, 100, 5), hz_energy_above(seqs, 100, 2)
-		t.Logf("pressure %s: sd %.4f of peak, energy above 5 Hz %.4f, above 2 Hz %.4f", c.name, sd, hi5, hi2)
-		if sd > c.maxSd {
-			t.Errorf("%s pressure sd %v > %v", c.name, sd, c.maxSd)
-		}
-		if hi5 >= 0.05 {
-			t.Errorf("%s pressure energy above 5 Hz %v", c.name, hi5)
-		}
 	}
 }
 

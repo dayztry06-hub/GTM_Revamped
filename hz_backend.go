@@ -1,26 +1,26 @@
 package main
 
 import (
+	"os"
+	"path/filepath"
 	"time"
 
 	"github.com/bitly/go-simplejson"
 )
 
-// hz_resolve_attrs picks size and pressure for a pack. Order: values set by
-// the humanizer, else the slot synthesizer (humanizer on, legacy touch such
-// as camera or wheel), else the pre-humanizer constants.
-func hz_resolve_attrs(p touch_control_pack, fresh bool) (major, pressure int32) {
-	if p.pressure > 0 {
-		m := p.major
-		if m <= 0 {
-			m = 4
-		}
-		return m, p.pressure
+// hz_resolve_attrs picks TOUCH_MAJOR for a pack: the value the humanizer set,
+// else the slot synthesizer (humanizer on, legacy touch such as camera or
+// wheel), else the pre-humanizer constant. Pressure is not a per touch value
+// any more: the device declares ABS_MT_PRESSURE max 1 and the uinput writer
+// sends 1 on touch down, nothing while held, 0 on release.
+func hz_resolve_attrs(p touch_control_pack, fresh bool) int32 {
+	if p.major > 0 {
+		return p.major
 	}
 	if a := hz_attrs.Load(); a != nil {
 		return a.value(p.id, fresh)
 	}
-	return 4, 255
+	return 4
 }
 
 // hz_runtime is what the handler reads on every key event.
@@ -34,41 +34,55 @@ type hz_runtime struct {
 
 // hz_configure reads the HUMANIZE block of the layout file:
 //
-//	"HUMANIZE": {"ENABLE": true, "PROFILE": "full"|"competitive", "SEED": 0, "MISCLICK": true, "FLOOR": true, "HOLD": true,
-//	             "WHEEL": true, "DRIFT_SCALE": {"CLICK": 1, "PRESS": 1, "WHEEL": 1, "DRAG": 1}}
+//	"HUMANIZE": {"ENABLED": true, "PROFILE": "full"|"competitive", "SEED": 0, "MISCLICK": true, "FLOOR": true, "HOLD": true,
+//	             "WHEEL": true, "DRIFT_SCALE": {"CLICK": 1, "PRESS": 1, "WHEEL": 1, "DRAG": 1},
+//	             "TOUCH_SIGNATURE": {...}, "TAP_DURATION_MS": {...}, "INTER_TAP_GAP_MS": {...}}
 //
-// WHEEL=true routes the WASD wheel through the calm wheel drift instead of the
-// older thumb_shape/thumb_drift/thumb_spring chain. DRIFT_SCALE multiplies the
-// drift amplitude of each gesture class, 0 freezes it.
+// ENABLED and ENABLE both work. WHEEL is the master switch of the WASD wheel
+// thumb chain (shape, drift, spring) while the humanizer is on; DRIFT_SCALE.WHEEL
+// scales that chain. Parameter order: built in profile, touch_profile.json next
+// to the layout file (or HUMANIZE.TOUCH_PROFILE), then the block itself.
 //
-// ENABLE false or a missing block leaves every code path as it was.
-func (self *TouchHandler) hz_configure(cfg *simplejson.Json) {
+// ENABLED false or a missing block leaves every code path as it was.
+func (self *TouchHandler) hz_configure(cfg *simplejson.Json, mapper_path string) {
 	b := cfg.Get("HUMANIZE")
-	if !b.Get("ENABLE").MustBool(false) {
+	if !b.Get("ENABLED").MustBool(b.Get("ENABLE").MustBool(false)) {
 		self.hz.Store(nil)
 		hz_attrs.Store(nil)
 		return
 	}
 	prev := self.hz.Load()
-	comp := b.Get("PROFILE").MustString("full") == "competitive"
+	pname := b.Get("PROFILE").MustString("full")
+	comp := pname == "competitive"
 	rt := &hz_runtime{
 		misclick: b.Get("MISCLICK").MustBool(!comp),
 		floor:    b.Get("FLOOR").MustBool(!comp),
 		hold:     b.Get("HOLD").MustBool(true),
 		wheel:    b.Get("WHEEL").MustBool(true),
 	}
-	if prev != nil {
-		rt.eng = prev.eng // keep session clock and rng across hot reloads
-	} else {
-		seed := uint64(b.Get("SEED").MustInt64(0))
-		rt.eng = hz_new_engine(seed, hz_profile(b.Get("PROFILE").MustString("full")), self, nil)
-		hz_attrs.Store(hz_new_slot_attrs(seed^uint64(time.Now().UnixNano()), hz_profile(b.Get("PROFILE").MustString("full"))))
+	var prof *hz_profile_file
+	ppath := b.Get("TOUCH_PROFILE").MustString(filepath.Join(filepath.Dir(mapper_path), "touch_profile.json"))
+	if f, err := hz_load_profile_file(ppath); err == nil {
+		prof = f
+	} else if !os.IsNotExist(err) {
+		logger.Errorf("humanizer: cannot read %s: %v", ppath, err)
 	}
+	blk, _ := b.Interface().(map[string]any)
+	params, used, err := hz_build_params(pname, prof, blk)
+	if err != nil {
+		logger.Errorf("humanizer: %v, using the previous or built in values", err)
+	}
+	seed := uint64(b.Get("SEED").MustInt64(0))
+	rt.eng = hz_new_engine(seed, params, self, nil)
+	if prev != nil {
+		rt.eng.inherit(prev.eng) // session clock and rng survive a hot reload; parameters are never mutated in place
+	}
+	hz_attrs.Store(hz_new_slot_attrs(uint64(time.Now().UnixNano()), params))
 	rt.eng.misclick_enabled = rt.misclick
 	ds := b.Get("DRIFT_SCALE")
 	rt.eng.set_scales(ds.Get("CLICK").MustFloat64(1), ds.Get("PRESS").MustFloat64(1), ds.Get("WHEEL").MustFloat64(1), ds.Get("DRAG").MustFloat64(1))
 	self.hz.Store(rt)
-	logger.Infof("humanizer on: profile=%v misclick=%v floor=%v hold=%v wheel=%v", b.Get("PROFILE").MustString("full"), rt.misclick, rt.floor, rt.hold, rt.wheel)
+	logger.Infof("humanizer on: profile=%v misclick=%v floor=%v hold=%v wheel=%v touch_profile=%v", pname, rt.misclick, rt.floor, rt.hold, rt.wheel, used)
 }
 
 // hz_for returns the humanizer for one key, or nil when it is off globally or
@@ -93,34 +107,34 @@ func (self *TouchHandler) hz_scaled(x, y float64) (int32, int32) {
 	return int32(x * 0x7ffffffe / float64(self.rel_screen_x)), int32(y * 0x7ffffffe / float64(self.rel_screen_y))
 }
 
-func (self *TouchHandler) send_touch_control_pack_ex(action int8, id, x, y, major, pressure int32) {
+func (self *TouchHandler) send_touch_control_pack_ex(action int8, id, x, y, major int32) {
 	self.touch_control_func(touch_control_pack{
 		action: action, id: id, x: x, y: y,
 		screen_x: self.screen_x, screen_y: self.screen_y,
-		major: major, pressure: pressure,
+		major: major,
 	})
 }
 
-func (self *TouchHandler) hz_require(x, y float64, major, pressure int32) int32 {
+func (self *TouchHandler) hz_require(x, y float64, major int32) int32 {
 	self.touch_control_lock.Lock()
 	defer self.touch_control_lock.Unlock()
 	for i, v := range self.allocated_id {
 		if !v {
 			self.allocated_id[i] = true
 			sx, sy := self.hz_scaled(x, y)
-			self.send_touch_control_pack_ex(TouchActionRequire, int32(i), sx, sy, major, pressure)
+			self.send_touch_control_pack_ex(TouchActionRequire, int32(i), sx, sy, major)
 			return int32(i)
 		}
 	}
 	return -1
 }
 
-func (self *TouchHandler) hz_move(id int32, x, y float64, major, pressure int32) {
+func (self *TouchHandler) hz_move(id int32, x, y float64, major int32) {
 	self.touch_control_lock.Lock()
 	defer self.touch_control_lock.Unlock()
 	if id != -1 && self.allocated_id[id] {
 		sx, sy := self.hz_scaled(x, y)
-		self.send_touch_control_pack_ex(TouchActionMove, id, sx, sy, major, pressure)
+		self.send_touch_control_pack_ex(TouchActionMove, id, sx, sy, major)
 	}
 }
 
@@ -135,14 +149,4 @@ func (self *TouchHandler) tap_sync(key string, x, y int32, click bool) {
 		return
 	}
 	self.tap_legacy(x, y)
-}
-
-// handel_wheel_move_f moves the wheel touch to a sub-pixel position.
-func (self *TouchHandler) handel_wheel_move_f(x, y float64) {
-	self.wheel_lock.Lock()
-	if self.wheel_id == -1 {
-		self.wheel_id = self.touch_require(self.wheel_init_x, self.wheel_init_y, true)
-	}
-	self.hz_move(self.wheel_id, x, y, 0, 0)
-	self.wheel_lock.Unlock()
 }

@@ -51,7 +51,7 @@ func serve(port int, mapperFilePath string, reloadConfigureFunc func(mapperFileP
 	var configMutex sync.RWMutex
 	webFS, err := fs.Sub(staticFS, "go-touch-mapper-gh-pages/build")
 	if err != nil {
-		logger.Errorf("无法加载静态文件: %v", err)
+		logger.Errorf("cannot load static files: %v", err)
 		return
 	}
 	http.Handle("/", http.FileServer(http.FS(webFS)))
@@ -63,8 +63,8 @@ func serve(port int, mapperFilePath string, reloadConfigureFunc func(mapperFileP
 
 		content, err := os.ReadFile(mapperFilePath)
 		if err != nil {
-			http.Error(w, "无法读取配置文件", http.StatusInternalServerError)
-			logger.Errorf("读取配置文件失败: %v", err)
+			http.Error(w, "cannot read the config file", http.StatusInternalServerError)
+			logger.Errorf("failed to read the config file: %v", err)
 			return
 		}
 
@@ -73,17 +73,17 @@ func serve(port int, mapperFilePath string, reloadConfigureFunc func(mapperFileP
 	})
 	http.HandleFunc("/configure/set", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != "POST" {
-			http.Error(w, "仅支持POST请求", http.StatusMethodNotAllowed)
+			http.Error(w, "only POST requests are supported", http.StatusMethodNotAllowed)
 			return
 		}
 
 		body, err := io.ReadAll(r.Body)
 		if err != nil {
-			http.Error(w, "读取请求体失败", http.StatusBadRequest)
+			http.Error(w, "failed to read the request body", http.StatusBadRequest)
 			return
 		}
 		if !json.Valid(body) {
-			http.Error(w, "无效的JSON格式", http.StatusBadRequest)
+			http.Error(w, "invalid JSON format", http.StatusBadRequest)
 			return
 		}
 		configMutex.Lock()
@@ -91,23 +91,23 @@ func serve(port int, mapperFilePath string, reloadConfigureFunc func(mapperFileP
 
 		var json_data map[string]interface{}
 		if err := json.Unmarshal(body, &json_data); err != nil {
-			w.Write([]byte("JSON无效"))
-			logger.Info("JSON无效")
+			w.Write([]byte("invalid JSON"))
+			logger.Info("invalid JSON")
 		} else {
 			config_json := json_data["config"].(map[string]interface{})
 			plugin_json := json_data["plugin"].(map[string]interface{})
 			config_bytes, _ := json.Marshal(config_json)
 			if err := os.WriteFile(mapperFilePath, config_bytes, 0644); err != nil {
-				http.Error(w, "写入配置文件失败", http.StatusInternalServerError)
-				logger.Errorf("写入配置文件失败: %v", err)
+				http.Error(w, "failed to write the config file", http.StatusInternalServerError)
+				logger.Errorf("failed to write the config file: %v", err)
 				return
 			}
 			reloadConfigureFunc(mapperFilePath)
 			if pm != nil {
 				pm.update_user_config(plugin_json)
 			}
-			w.Write([]byte("配置更新成功"))
-			logger.Info("配置文件已更新并重新加载")
+			w.Write([]byte("config updated"))
+			logger.Info("config file updated and reloaded")
 		}
 	})
 
@@ -140,7 +140,7 @@ func serve(port int, mapperFilePath string, reloadConfigureFunc func(mapperFileP
 	if err != nil {
 		panic(err)
 	}
-	logger.Info("可从以下网址访问控制后台:")
+	logger.Info("the control panel can be reached at:")
 	for _, iface := range interfaces {
 		if iface.Flags&net.FlagUp == 0 {
 			continue
@@ -156,7 +156,7 @@ func serve(port int, mapperFilePath string, reloadConfigureFunc func(mapperFileP
 			}
 			ipv4 := ipNet.IP.To4()
 			if ipv4 == nil {
-				continue // 跳过非 IPv4 地址
+				continue // skip non IPv4 addresses
 			}
 			if !ipv4.IsLoopback() {
 				logger.Infof("http://%s:%v", ipv4, port+1)

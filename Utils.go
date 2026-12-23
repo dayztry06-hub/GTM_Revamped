@@ -36,54 +36,54 @@ func getRandomShift() int32 {
 	return rand.Int31n(40) - 20 //[-20, 20]
 }
 
-// createScreenScaler 工厂函数：生成坐标映射器（纯整数运算）
-// 参数：设备宽度、高度，屏幕宽度、高度（单位任意，仅用于比例）
-// 返回：映射函数 func(x, y int32) (int32, int32)
+// createScreenScaler factory: builds the coordinate mapper (integer math only)
+// Parameters: device width and height, screen width and height (any unit, only the ratio matters)
+// Returns: mapping function func(x, y int32) (int32, int32)
 
 func createScreenScaler(deviceW, deviceH, screenW, screenH int32) func(int32, int32) (int32, int32) {
-	// 转换为 int64 防止中间乘法溢出
+	// Convert to int64 to avoid overflow in the intermediate products
 	wd := int64(deviceW)
 	hd := int64(deviceH)
 	ws := int64(screenW)
 	hs := int64(screenH)
 	max := int64(0x7FFFFFFE)
-	// 比较设备宽高比 (wd/hd) 与屏幕宽高比 (ws/hs)
-	// 通过交叉乘法避免浮点：wd*hs 与 ws*hd
-	left := wd * hs  // 设备比例分子
-	right := ws * hd // 屏幕比例分子
+	// Compare device aspect ratio (wd/hd) with screen aspect ratio (ws/hs)
+	// Cross multiplication avoids floats: wd*hs against ws*hd
+	left := wd * hs  // device ratio numerator
+	right := ws * hd // screen ratio numerator
 
-	// 如果比例相同，直接返回恒等映射
+	// Same ratio: return the identity mapping
 	if left == right {
 		return func(x, y int32) (int32, int32) {
 			return x, y
 		}
 	}
 
-	// 屏幕更宽：left < right → 左右黑边（邮筒模式）
+	// Screen is wider: left < right -> pillarbox (black bars left and right)
 	if left < right {
-		// 预计算常数
+		// Precomputed constants
 		// X_screen = [ max * (right - left) + 2 * X_dev * left ] / (2 * right)
 		// Y_screen = Y_dev
-		numOffset := max * (right - left) // 分子中的常数部分
-		denom := 2 * right                // 分母
+		numOffset := max * (right - left) // constant part of the numerator
+		denom := 2 * right                // denominator
 
 		return func(x, y int32) (int32, int32) {
-			// 用 int64 计算
+			// computed in int64
 			x64 := int64(x)
 			num := numOffset + 2*x64*left
-			// 四舍五入（加分母一半再整除）
+			// Round to nearest (add half the denominator before dividing)
 			result := (num + denom/2) / denom
-			// 钳位到 [0, max]
+			// Clamp to [0, max]
 			if result < 0 {
 				result = 0
 			} else if result > max {
 				result = max
 			}
-			return int32(result), y // Y 不变
+			return int32(result), y // Y unchanged
 		}
 	}
 
-	// 设备更宽：left > right → 上下黑边（信箱模式）
+	// Device is wider: left > right -> letterbox (black bars top and bottom)
 	// Y_screen = [ max * (left - right) + 2 * Y_dev * right ] / (2 * left)
 	// X_screen = X_dev
 	numOffset := max * (left - right)
@@ -101,7 +101,7 @@ func createScreenScaler(deviceW, deviceH, screenW, screenH int32) func(int32, in
 	}
 }
 
-func rotateAbsoluteXY(x, y int32) (int32, int32) { //根据方向旋转坐标
+func rotateAbsoluteXY(x, y int32) (int32, int32) { //rotate coordinates according to orientation
 	switch global_device_orientation {
 	case 0:
 		return x, y
