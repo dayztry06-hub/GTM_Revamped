@@ -80,6 +80,22 @@ func (self *TouchHandler) hz_configure(cfg *simplejson.Json, mapper_path string)
 	if len(legacy) > 0 {
 		logger.Warnf("humanizer: %v no longer do anything, TOUCH_MAJOR now follows the frame model measured from the real log (see TOUCH_MAJOR_LEVEL)", legacy)
 	}
+	if b.Get("DEBUG_MAJOR").MustBool(true) {
+		hz_stats_once.Do(func() {
+			go func(axis float64) { // every 2 s: what the writer really sent per slot, only while touches are sent
+				for {
+					select {
+					case <-global_close_signal:
+						return
+					case <-time.After(2 * time.Second):
+						for _, l := range hz_stats.drain(axis) {
+							logger.Info(l)
+						}
+					}
+				}
+			}(params.MajorAxisMax)
+		})
+	}
 	if prev != nil {
 		rt.eng.inherit(prev.eng) // session clock and rng survive a hot reload; parameters are never mutated in place
 	}

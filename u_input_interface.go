@@ -390,6 +390,7 @@ func handel_touch_using_uinput_touch() touch_control_func {
 			x, y := rotateAbsoluteXY(control_data.x, control_data.y)
 			last_id = control_data.id
 			major := hz_resolve_attrs(control_data, true)
+			hz_note_major(control_data.id, major)
 			require_init.Events[4].Value = major
 			require.Events[4].Value = major
 			if count += 1; count == 1 {
@@ -426,6 +427,7 @@ func handel_touch_using_uinput_touch() touch_control_func {
 		case TouchActionMove:
 			x, y := rotateAbsoluteXY(control_data.x, control_data.y)
 			major := hz_resolve_attrs(control_data, false)
+			hz_note_major(control_data.id, major)
 			if last_id != control_data.id {
 				last_id = control_data.id
 				switch_move.Events[0].Value = control_data.id
