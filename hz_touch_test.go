@@ -727,3 +727,30 @@ func TestHzDumpGetevent(t *testing.T) {
 	_ = sort.Float64s
 	_ = regexp.MustCompile
 }
+
+func TestHzMajorStats(t *testing.T) {
+	var h hz_major_stats
+	for _, v := range []int32{6, 12, 9} {
+		func() {
+			h.mu.Lock()
+			e := &h.s[3]
+			if e.n == 0 || v < e.min {
+				e.min = v
+			}
+			if e.n == 0 || v > e.max {
+				e.max = v
+			}
+			e.last = v
+			e.n++
+			h.mu.Unlock()
+		}()
+	}
+	l := h.drain(255)
+	if len(l) != 1 || !strings.Contains(l[0], "slot=3 n=3 raw last=9 min=6 max=12") || !strings.Contains(l[0], "size last=0.035 max=0.047") {
+		t.Fatalf("%q", l)
+	}
+	if len(h.drain(255)) != 0 {
+		t.Fatal("counters not reset")
+	}
+	hz_note_major(99, 5) // out of range slot is ignored
+}
