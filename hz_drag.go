@@ -183,7 +183,8 @@ func hz_gen_drag(r *hz_rng, p *hz_params, cls hz_class, fatigue float64, pts []h
 	}
 	end_hold := r.uni(p.DragEndHoldMin, p.DragEndHoldMax)
 	motion_end := dwell + T
-	g.release_at = motion_end + ret + end_hold
+	g.set_release_at(motion_end + ret + end_hold)
+	rel := g.release_at()
 
 	jit := cls.drift_noise(r.fork(), 1) // orthogonal wobble, hard bound = class bound
 	var out []hz_sample
@@ -228,13 +229,13 @@ func hz_gen_drag(r *hz_rng, p *hz_params, cls hz_class, fatigue float64, pts []h
 	}
 
 	// settle at the destination, then lift through the normal decay
-	for ht := motion_end + ret + p.TickMs; ht < g.release_at-7; ht += p.TickMs * (1 + p.TickJit*(2*r.f64()-1)) {
+	for ht := motion_end + ret + p.TickMs; ht < rel-7; ht += p.TickMs * (1 + p.TickJit*(2*r.f64()-1)) {
 		emit(ht, TouchActionMove, dest)
 	}
-	for dt := g.release_at; dt < g.release_at+pl.ramp_down-7; dt += p.TickMs {
+	end := g.release_at() + hz_down_frames*p.TickMs
+	for dt := rel; dt < end-1; dt += p.TickMs { // the falling frames
 		emit(dt, TouchActionMove, dest)
 	}
-	emit(g.release_at+pl.ramp_down-hz_settle_ms, TouchActionMove, dest) // TOUCH_MAJOR is 1 here
-	out = append(out, hz_sample{at: g.release_at + pl.ramp_down, kind: TouchActionRelease, dx: dest.x, dy: dest.y})
+	out = append(out, hz_sample{at: end, kind: TouchActionRelease, dx: dest.x, dy: dest.y})
 	return out
 }

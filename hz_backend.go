@@ -64,16 +64,22 @@ func (self *TouchHandler) hz_configure(cfg *simplejson.Json, mapper_path string)
 	ppath := b.Get("TOUCH_PROFILE").MustString(filepath.Join(filepath.Dir(mapper_path), "touch_profile.json"))
 	if f, err := hz_load_profile_file(ppath); err == nil {
 		prof = f
+		if f.Meta.Schema != "slots-1" {
+			logger.Warnf("humanizer: %s is not a slot aware profile (meta.schema slots-1), ignored. Regenerate it with tools/extract_touch_profile_slots.py", ppath)
+		}
 	} else if !os.IsNotExist(err) {
 		logger.Errorf("humanizer: cannot read %s: %v", ppath, err)
 	}
 	blk, _ := b.Interface().(map[string]any)
-	params, used, err := hz_build_params(pname, prof, blk)
+	params, used, legacy, err := hz_build_params_ex(pname, prof, blk)
 	if err != nil {
 		logger.Errorf("humanizer: %v, using the previous or built in values", err)
 	}
 	seed := uint64(b.Get("SEED").MustInt64(0))
 	rt.eng = hz_new_engine(seed, params, self, nil)
+	if len(legacy) > 0 {
+		logger.Warnf("humanizer: %v no longer do anything, TOUCH_MAJOR now follows the frame model measured from the real log (see TOUCH_MAJOR_LEVEL)", legacy)
+	}
 	if prev != nil {
 		rt.eng.inherit(prev.eng) // session clock and rng survive a hot reload; parameters are never mutated in place
 	}
@@ -82,7 +88,7 @@ func (self *TouchHandler) hz_configure(cfg *simplejson.Json, mapper_path string)
 	ds := b.Get("DRIFT_SCALE")
 	rt.eng.set_scales(ds.Get("CLICK").MustFloat64(1), ds.Get("PRESS").MustFloat64(1), ds.Get("WHEEL").MustFloat64(1), ds.Get("DRAG").MustFloat64(1))
 	self.hz.Store(rt)
-	logger.Infof("humanizer on: profile=%v misclick=%v floor=%v hold=%v wheel=%v touch_profile=%v", pname, rt.misclick, rt.floor, rt.hold, rt.wheel, used)
+	logger.Infof("humanizer on: profile=%v misclick=%v floor=%v hold=%v wheel=%v touch_profile=%v touch_major axis max=%v frame=%.2f ms level click=%.1f press=%.1f wheel=%.1f", pname, rt.misclick, rt.floor, rt.hold, rt.wheel, used, params.MajorAxisMax, params.TickMs, params.Click.Level.Mean, params.Press.Level.Mean, params.Wheel.Level.Mean)
 }
 
 // hz_for returns the humanizer for one key, or nil when it is off globally or

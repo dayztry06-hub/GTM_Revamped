@@ -66,12 +66,13 @@ func (n *hz_slow_noise) at(t float64) float64 {
 
 // hz_class holds the budgets of one gesture class. Scale multiplies the drift
 // bound and push size (the DRIFT_SCALE config knob), not timing. Peak is the
-// window the TOUCH_MAJOR peak of a contact of this class is drawn from.
+// window the TOUCH_MAJOR level of a contact of this class is drawn from.
 type hz_class struct {
 	DriftBound, DriftTheta, DriftSigma float64 // px, per innovation, px
 	DriftStepMin, DriftStepMax         float64 // ms between innovations
 	DriftCutHz                         float64
-	Peak                               hz_range
+	Level                              hz_range // window of the TOUCH_MAJOR level of a contact, raw units
+	LevelSd                            float64
 	Scale                              float64
 }
 
