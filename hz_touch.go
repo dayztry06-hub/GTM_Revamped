@@ -4,6 +4,7 @@ import (
 	"math"
 	"sync"
 	"sync/atomic"
+	"time"
 )
 
 // All humanizer tunables live here. Values marked UNCALIBRATED are my
@@ -23,18 +24,15 @@ type hz_params struct {
 	DecayMin, DecayMax float64 // ms
 	OverMin, OverMax   float64 // ramp overshoot fraction
 	OverRelaxMs        float64 // overshoot settles to peak with this time constant
-	JitMin, JitMax     float64 // hold pressure jitter amplitude fraction
-	DriftLimitPx       float64
-	DriftStepPx        float64 // sigma of one 10ms step
-	DriftEveryMs       float64
 	TickMs, TickJit    float64 // emit grid and its relative jitter
 	MinContactMs       float64 // shortest contact a tap or a released hold may have
 	MinHoldMs          float64 // shortest flat hold inside a contact
+	// per gesture class drift and pressure budgets
+	Click, Press, Wheel, Drag hz_class
 	// B: drag
 	DragBezierMin, DragBezierMax   int // control points per leg
 	DragSideMin, DragSideMax       float64
 	DragPeakMin, DragPeakMax       float64 // where the speed peaks (fraction of time)
-	DragJitMinPx, DragJitMaxPx     float64
 	DragHzMin, DragHzMax           float64
 	DragHzRefSpeed                 float64 // px/ms that maps to DragHzMax (UNCALIBRATED)
 	DragFastSpeed                  float64 // mean px/ms that counts as a fast swipe (UNCALIBRATED)
@@ -61,21 +59,35 @@ type hz_params struct {
 	ClockDitherMin, ClockDitherMax float64
 }
 
+// hz_competitive_classes are the target budgets: slow, mean-reverting, hard
+// bounded, everything low-passed at or below 5 Hz.
+func hz_competitive_classes() (click, press, wheel, drag hz_class) {
+	click = hz_class{DriftBound: 1.0, DriftTheta: 0.4, DriftSigma: 0.3, DriftStepMin: 300, DriftStepMax: 800, DriftCutHz: 4,
+		PressSd: 0.03, PressTheta: 0.4, PressStepMin: 200, PressStepMax: 500, PressCutHz: 1.5, Scale: 1}
+	press = hz_class{DriftBound: 0.5, DriftTheta: 0.4, DriftSigma: 0.2, DriftStepMin: 500, DriftStepMax: 1000, DriftCutHz: 3,
+		PressSd: 0.02, PressTheta: 0.4, PressStepMin: 250, PressStepMax: 600, PressCutHz: 1.5, Scale: 1}
+	wheel = hz_class{DriftBound: 0.5, DriftTheta: 0.7, DriftSigma: 0.2, DriftStepMin: 1000, DriftStepMax: 2000, DriftCutHz: 1.5,
+		PressSd: 0.012, PressTheta: 0.7, PressStepMin: 500, PressStepMax: 1000, PressCutHz: 1.0, Scale: 1}
+	drag = hz_class{DriftBound: 0.5, DriftTheta: 0.4, DriftSigma: 0.2, DriftStepMin: 100, DriftStepMax: 250, DriftCutHz: 3,
+		PressSd: 0.03, PressTheta: 0.4, PressStepMin: 200, PressStepMax: 500, PressCutHz: 1.5, Scale: 1}
+	return
+}
+
+// hz_default_params is the "full" profile: the competitive budgets x1.5.
 func hz_default_params() hz_params {
+	c, p, w, d := hz_competitive_classes()
 	return hz_params{
+		Click: c.scaled(1.5), Press: p.scaled(1.5), Wheel: w.scaled(1.5), Drag: d.scaled(1.5),
 		TapMu: 4.7, TapSigma: 0.35, TapMinMs: 45, TapMaxMs: 400,
 		MajorMu: 130, MajorSd: 25, MajorMin: 60, MajorMax: 220,
 		PressureMax: 255, PeakFromMajor: 0.9, PeakSd: 10, PeakMin: 50, PeakMax: 215,
 		RampMin: 15, RampMax: 30, DecayMin: 10, DecayMax: 20,
 		OverMin: 0.03, OverMax: 0.10, OverRelaxMs: 12,
-		JitMin: 0.05, JitMax: 0.10,
-		DriftLimitPx: 2, DriftStepPx: 0.8, DriftEveryMs: 10,
 		TickMs: 8, TickJit: 0.12,
 		MinContactMs: 45, MinHoldMs: 8,
 		DragBezierMin: 2, DragBezierMax: 3,
 		DragSideMin: 0.03, DragSideMax: 0.12,
 		DragPeakMin: 0.45, DragPeakMax: 0.55,
-		DragJitMinPx: 1, DragJitMaxPx: 2,
 		DragHzMin: 60, DragHzMax: 144, DragHzRefSpeed: 3.0, DragFastSpeed: 1.5,
 		OvershootMin: 0.02, OvershootMax: 0.05,
 		ReturnMin: 45, ReturnMax: 90,
@@ -97,7 +109,6 @@ type hz_touch_plan struct {
 	ramp    float64 // ms
 	decay   float64 // ms
 	over    float64
-	jit_amp float64
 	contact float64 // total contact ms for a tap, <=0 for an open ended hold
 }
 
@@ -119,7 +130,6 @@ func hz_sample_plan(r *hz_rng, p *hz_params, fatigue, fixed_ms float64) hz_touch
 		pl.decay = pl.ramp * r.uni(0.5, 0.9)
 	}
 	pl.over = r.uni(p.OverMin, p.OverMax)
-	pl.jit_amp = r.uni(p.JitMin, p.JitMax)
 	switch {
 	case fixed_ms > 0:
 		pl.contact = fixed_ms
@@ -160,18 +170,23 @@ type hz_touch_gen struct {
 	t          float64 // time of the next sample
 	started    bool
 	done       bool
-	release_at float64 // start of decay; +Inf while open ended
-	jit        float64 // AR(1) state in [-1,1]
+	release_at float64        // start of decay; +Inf while open ended
+	pn         *hz_slow_noise // relative pressure wobble
+	dn         *hz_drift2     // position drift, nil for drags
 	dx, dy     float64
-	drift_t    float64
 	hold_p     float64 // last pressure produced while holding
 	decay_from float64
 	decay_set  bool
-	no_drift   bool
 }
 
-func hz_new_touch_gen(r *hz_rng, p *hz_params, pl hz_touch_plan) *hz_touch_gen {
+// hz_new_touch_gen builds the state machine for one touch of gesture class
+// cls. with_drift=false (drags) leaves position to the caller.
+func hz_new_touch_gen(r *hz_rng, p *hz_params, pl hz_touch_plan, cls hz_class, with_drift bool) *hz_touch_gen {
 	g := &hz_touch_gen{p: p, pl: pl, r: r, release_at: math.Inf(1)}
+	g.pn = cls.press_noise(r.fork())
+	if with_drift {
+		g.dn = hz_new_drift2(r, cls)
+	}
 	if pl.contact > 0 {
 		g.release_at = math.Max(pl.ramp, pl.contact-pl.decay)
 	}
@@ -195,21 +210,18 @@ func (g *hz_touch_gen) ramp_p(t float64) float64 {
 	return g.pl.peak * (1 + g.pl.over) * hz_smoothstep(u)
 }
 
-// eval returns pressure and major at time t and advances jitter and drift.
+// eval returns pressure and major at time t and advances the slow noise.
 func (g *hz_touch_gen) eval(t float64) (pressure float64, major float64) {
 	pl := g.pl
 	switch {
 	case t < pl.ramp:
 		pressure = g.ramp_p(t)
 	case t <= g.release_at:
-		g.jit = hz_clamp(0.75*g.jit+0.6*g.r.norm(), -1, 1)
 		relax := pl.over * math.Exp(-(t-pl.ramp)/g.p.OverRelaxMs)
-		pressure = pl.peak * (1 + relax + pl.jit_amp*g.jit)
+		pressure = pl.peak * (1 + relax + g.pn.at(t))
 		g.hold_p = pressure
-		for !g.no_drift && g.drift_t+g.p.DriftEveryMs <= t {
-			g.drift_t += g.p.DriftEveryMs
-			g.dx = hz_clamp(g.dx+g.p.DriftStepPx*g.r.norm(), -g.p.DriftLimitPx, g.p.DriftLimitPx)
-			g.dy = hz_clamp(g.dy+g.p.DriftStepPx*g.r.norm(), -g.p.DriftLimitPx, g.p.DriftLimitPx)
+		if g.dn != nil { // the position freezes once decay starts
+			g.dx, g.dy = g.dn.at(t)
 		}
 	default:
 		if !g.decay_set {
@@ -270,14 +282,19 @@ func (g *hz_touch_gen) next() (s hz_sample, done bool) {
 	return s, false
 }
 
-// hz_slot_attrs gives touches that do not come from the humanizer (camera
-// look, WASD wheel) a per-touch size and pressure with slow variation, so the
-// bulk of the stream is not one constant value. Pass-through only: no ramps.
+// hz_slot_attrs gives touches that do not come from the humanizer's own
+// gestures (camera look, WASD wheel) a per-touch size and pressure that stay
+// near constant and move only slowly: wheel class budget, time based, so the
+// event rate does not matter.
 type hz_slot_attrs struct {
 	mu sync.Mutex
 	r  *hz_rng
 	p  hz_params
-	s  [16]struct{ major0, peak, j float64 }
+	s  [16]struct {
+		major0, peak float64
+		pn           *hz_slow_noise
+		t0           time.Time
+	}
 }
 
 func hz_new_slot_attrs(seed uint64, p hz_params) *hz_slot_attrs {
@@ -291,14 +308,15 @@ func (a *hz_slot_attrs) value(id int32, fresh bool) (major, pressure int32) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	st := &a.s[id]
-	if fresh {
+	if fresh || st.pn == nil {
 		st.major0 = hz_trunc(a.p.MajorMin, a.p.MajorMax, func() float64 { return a.p.MajorMu + a.p.MajorSd*a.r.norm() })
 		st.peak = hz_trunc(a.p.PeakMin, a.p.PeakMax, func() float64 { return a.p.PeakFromMajor*st.major0 + a.p.PeakSd*a.r.norm() })
-		st.j = 0
+		st.pn = a.p.Wheel.press_noise(a.r.fork())
+		st.t0 = time.Now()
 	}
-	st.j = hz_clamp(0.95*st.j+0.25*a.r.norm(), -1, 1)
-	pr := hz_clamp(st.peak*(1+0.06*st.j), 1, a.p.PressureMax)
-	mj := hz_clamp(st.major0*(1+0.03*st.j), 1, 255)
+	j := st.pn.at(float64(time.Since(st.t0)) / 1e6)
+	pr := hz_clamp(st.peak*(1+j), 1, a.p.PressureMax)
+	mj := hz_clamp(st.major0*(1+0.5*j), 1, 255)
 	return int32(math.Round(mj)), int32(math.Round(pr))
 }
 
@@ -320,6 +338,7 @@ func hz_profile(name string) hz_params {
 		p.DragEndHoldMin, p.DragEndHoldMax = 0, 6
 		p.ReturnMin, p.ReturnMax = 20, 40
 		p.MinContactMs = 30
+		p.Click, p.Press, p.Wheel, p.Drag = hz_competitive_classes()
 	}
 	return p
 }

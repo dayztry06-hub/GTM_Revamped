@@ -778,21 +778,43 @@ func (self *TouchHandler) loop_handel_wasd_wheel() { //循环处理wasd映射轮
 	var drift thumb_drift
 	var shape thumb_shape
 	var spring thumb_spring
+	var hz_drift *hz_drift2 // calm wheel drift of the current hold, nil while released
+	var hz_t0 time.Time
+	var hz_sent_x, hz_sent_y float64
+	var hz_sent_pos [2]int32
+	hz_sent := false
 	for {
 		select {
 		case <-global_close_signal:
 			return
 		default:
 			wasd_wheel_target_x, wasd_wheel_target_y, wheel_asix_x, wheel_asix_y := self.get_wasd_now_target() //获取目标位置
-			wasd_wheel_target_x, wasd_wheel_target_y = shape.apply(self.wheel_init_x, self.wheel_init_y, wasd_wheel_target_x, wasd_wheel_target_y)
+			hz_rt := self.hz.Load()
+			hz_wheel := hz_rt != nil && hz_rt.wheel && self.pm == nil
+			if !hz_wheel {
+				wasd_wheel_target_x, wasd_wheel_target_y = shape.apply(self.wheel_init_x, self.wheel_init_y, wasd_wheel_target_x, wasd_wheel_target_y)
+			}
 			if wheel_asix_x == 0 && wheel_asix_y == 0 {
 				self.wasd_wheel_released = true //如果wasd目标位置 等于 wasd轮盘初始位置 则认为轮盘释放
 				spring.reset()
+				hz_drift, hz_sent = nil, false
 				self.wheel_pos_last_x = self.wheel_init_x + rand_offset()
 				self.wheel_pos_last_y = self.wheel_init_y + rand_offset()
 			} else {
 				self.wasd_wheel_released = false
-				if self.pm == nil {
+				if hz_wheel {
+					// calm profile: the planted thumb stays on the target, only the slow bounded drift moves it
+					self.wheel_pos_last_x, self.wheel_pos_last_y = update_wheel_xy(self.wheel_pos_last_x, self.wheel_pos_last_y, wasd_wheel_target_x, wasd_wheel_target_y)
+					if hz_drift == nil {
+						hz_drift, hz_t0 = hz_rt.eng.new_wheel_drift(), time.Now()
+					}
+					ox, oy := hz_drift.at(float64(time.Since(hz_t0)) / 1e6)
+					pos := [2]int32{self.wheel_pos_last_x, self.wheel_pos_last_y}
+					if !hz_sent || pos != hz_sent_pos || math.Abs(ox-hz_sent_x)+math.Abs(oy-hz_sent_y) >= 0.03 {
+						self.handel_wheel_move_f(float64(pos[0])+ox, float64(pos[1])+oy)
+						hz_sent, hz_sent_pos, hz_sent_x, hz_sent_y = true, pos, ox, oy
+					}
+				} else if self.pm == nil {
 					if self.wheel_pos_last_x != wasd_wheel_target_x || self.wheel_pos_last_y != wasd_wheel_target_y {
 						self.wheel_pos_last_x, self.wheel_pos_last_y = update_wheel_xy(self.wheel_pos_last_x, self.wheel_pos_last_y, wasd_wheel_target_x, wasd_wheel_target_y)
 						dx, dy := drift.step()
