@@ -289,7 +289,7 @@ func TestHzProfileLoadAndConfig(t *testing.T) {
 	}
 	// bad values are rejected as a whole and the previous set stays
 	for _, bad := range []string{
-		`{"TOUCH_SIGNATURE":{"TOUCH_MAJOR_PEAK":{"CLICK":{"min":9,"max":40,"mean":11}}}}`,
+		`{"TOUCH_SIGNATURE":{"TOUCH_MAJOR_PEAK":{"CLICK":{"min":9,"max":300,"mean":11}}}}`,
 		`{"TOUCH_SIGNATURE":{"TOUCH_MAJOR_PEAK":{"CLICK":{"min":9,"max":15,"mean":20}}}}`,
 		`{"TAP_DURATION_MS":{"min":50,"mean":82,"max":150,"sigma":0}}`,
 		`{"INTER_TAP_GAP_MS":{"min":50,"p50":900,"p95":100}}`,
@@ -380,7 +380,7 @@ func TestHzUinputDeclarations(t *testing.T) {
 		t.Skip("u_input_interface.go not next to the test")
 	}
 	s := string(src)
-	for _, re := range []string{`absMax\[absMtTouchMajor\]\s*=\s*28\b`, `absMax\[absMtPressure\]\s*=\s*1\b`} {
+	for _, re := range []string{`absMax\[absMtTouchMajor\]\s*=\s*255\b`, `absMax\[absMtPressure\]\s*=\s*1\b`} {
 		if !regexp.MustCompile(re).MatchString(s) {
 			t.Errorf("missing declaration %s", re)
 		}
@@ -408,49 +408,112 @@ func TestHzUinputDeclarations(t *testing.T) {
 func TestHzWheelChainAmplitudes(t *testing.T) {
 	const ticks = 5000 / 4 // 5 s at the 4 ms loop tick
 	const runs = 2000
-	var angs, drifts, spring, total []float64
-	var maxA, maxD float64
+	const R = 300 // px from the stick centre to the held target
+	// held W: target is straight ahead. dev = distance of the sent point from the target.
+	var angs, drifts, short, devs, lat []float64
+	var maxA, maxD, maxDev float64
 	for i := 0; i < runs; i++ {
 		var sh thumb_shape
 		var dr thumb_drift
 		var sp thumb_spring
 		for k := 0; k < ticks; k++ {
-			sh.apply(1000, 1000, 1300, 1000)
+			shx, shy := sh.apply(1000, 1000, 1000, 1000-R) // shape output
 			dx, dy := dr.step(1)
-			px, _ := sp.follow(1300+dx, 1000+dy, 1)
-			if k > 100 {
+			px, py := sp.follow(shx+dx, shy+dy, 1)
+			if k > 200 { // the first 0.8 s are the spring settling onto the target
 				angs = append(angs, sh.a)
 				drifts = append(drifts, dr.x)
-				spring = append(spring, float64(px)-float64(1300+dx))
-				total = append(total, float64(px-1300))
+				short = append(short, sh.s)
+				// radial miss (along the held direction) is what decides sprint
+				rad := float64(1000-R) - float64(py)
+				devs = append(devs, rad)
+				lat = append(lat, float64(px-1000))
+				maxDev = math.Max(maxDev, math.Abs(rad))
 			}
 			maxA, maxD = math.Max(maxA, math.Abs(sh.a)), math.Max(maxD, math.Abs(dr.x))
 		}
 	}
 	sd := func(x []float64) float64 { return math.Sqrt(hz_var(x)) }
-	t.Logf("angle sd %.2f deg max %.2f deg; drift sd %.2f px max %.2f px; spring about its input sd %.2f px; position about the target sd %.2f px",
-		sd(angs)*180/math.Pi, maxA*180/math.Pi, sd(drifts), maxD, sd(spring), sd(total))
-	if maxA > 0.052+1e-9 {
-		t.Errorf("angle wander %v rad exceeds 3 deg", maxA)
+	t.Logf("angle sd %.2f deg max %.2f deg (lateral %.1f px sd at R=%d); drift sd %.2f px max %.2f px; radial shortfall mean %.2f px; radial miss from target sd %.2f px p99 %.2f px max %.2f px",
+		sd(angs)*180/math.Pi, maxA*180/math.Pi, sd(lat), R, sd(drifts), maxD, mean(short), sd(devs), hz_pct(devs, 0.99), maxDev)
+	if maxA > 0.0314+1e-9 || sd(angs) > 0.02 || sd(angs) < 0.005 {
+		t.Errorf("angle wander sd %v max %v rad", sd(angs), maxA)
 	}
-	if sd(angs) < 0.01 {
-		t.Errorf("angle frozen")
+	if maxD > 1.0+1e-9 || sd(drifts) > 0.5 || sd(drifts) < 0.2 {
+		t.Errorf("drift sd %v max %v px", sd(drifts), maxD)
 	}
-	if maxD > 2.5+1e-9 {
-		t.Errorf("drift %v exceeds the 2.5 px cap", maxD)
+	// the held position must stay on the target side: never short of it by more than a pixel or two
+	if m := mean(devs); math.Abs(m) > 0.3 {
+		t.Errorf("held position is centred %v px off the full target", m)
 	}
-	if sd(total) > 3.0 || hz_pct(total, 0.99) > 8 {
-		t.Errorf("wheel position wander sd %.2f px p99 %.2f px", sd(total), hz_pct(total, 0.99))
+	if maxDev > 2 || hz_pct(devs, 0.99) > 1 || hz_pct(devs, 0.01) < -1 {
+		t.Errorf("radial miss p1 %v p99 %v max %v px", hz_pct(devs, 0.01), hz_pct(devs, 0.99), maxDev)
 	}
-	if sd(drifts) < 0.3 || sd(drifts) > 1.5 {
-		t.Errorf("drift sd %v px", sd(drifts))
+	if sd(devs) > 1.0 {
+		t.Errorf("radial wander sd %v px", sd(devs))
 	}
-	// scale 0 freezes drift and spring noise
+	// scale 0 freezes drift
 	var dr thumb_drift
 	for k := 0; k < 1000; k++ {
 		if x, y := dr.step(0); x != 0 || y != 0 {
 			t.Fatal("DRIFT_SCALE.WHEEL 0 must freeze the drift")
 		}
+	}
+}
+
+func TestHzAnchorOffsets(t *testing.T) {
+	var xs, ys []float64
+	seen := map[[2]int32]int{}
+	for i := 0; i < 100000; i++ {
+		x, y := anchor_offset()
+		if math.Hypot(float64(x), float64(y)) > 15 {
+			t.Fatalf("offset %d,%d beyond 15 px", x, y)
+		}
+		xs, ys = append(xs, float64(x)), append(ys, float64(y))
+		seen[[2]int32{x, y}]++
+	}
+	t.Logf("anchor offset sd x %.2f y %.2f px, %d distinct points", math.Sqrt(hz_var(xs)), math.Sqrt(hz_var(ys)), len(seen))
+	if sd := math.Sqrt(hz_var(xs)); sd < 5 || sd > 7 {
+		t.Errorf("sd x %v", sd)
+	}
+	// 100 simulated binds of one key: spread and no exact repeats of the previous anchor to speak of
+	var bx []float64
+	rep := 0
+	var px, py int32 = 1 << 20, 1 << 20
+	for i := 0; i < 100; i++ {
+		x, y := anchor_offset()
+		bx = append(bx, float64(x))
+		if x == px && y == py {
+			rep++
+		}
+		px, py = x, y
+	}
+	t.Logf("100 binds: sd x %.2f px, immediate exact repeats %d", math.Sqrt(hz_var(bx)), rep)
+	if math.Sqrt(hz_var(bx)) < 4.5 || rep > 3 {
+		t.Errorf("100 binds spread sd %v repeats %d", math.Sqrt(hz_var(bx)), rep)
+	}
+}
+
+// Android reports size as raw / axis max. Index taps read 0.01..0.04 and
+// thumb holds up to 0.06 on the real panel.
+func TestHzNormalizedSize(t *testing.T) {
+	p := hz_profile("competitive")
+	if p.MajorAxisMax != 255 {
+		t.Fatalf("axis max %v", p.MajorAxisMax)
+	}
+	r := hz_new_rng(31)
+	var tapPeaks, holdPeaks []float64
+	for i := 0; i < 5000; i++ {
+		tapPeaks = append(tapPeaks, hz_sample_plan(r, &p, p.Click, 1, 0).peak/p.MajorAxisMax)
+		holdPeaks = append(holdPeaks, hz_sample_plan(r, &p, p.Wheel, 1, -1).peak/p.MajorAxisMax)
+	}
+	t.Logf("tap size p5 %.3f p50 %.3f p95 %.3f max %.3f; hold size p50 %.3f max %.3f",
+		hz_pct(tapPeaks, 0.05), hz_pct(tapPeaks, 0.5), hz_pct(tapPeaks, 0.95), hz_pct(tapPeaks, 1), hz_pct(holdPeaks, 0.5), hz_pct(holdPeaks, 1))
+	if hz_pct(tapPeaks, 0) < 0.01 || hz_pct(tapPeaks, 1) > 0.06 || hz_pct(tapPeaks, 0.5) < 0.03 || hz_pct(tapPeaks, 0.5) > 0.05 {
+		t.Errorf("tap sizes outside 0.01..0.06")
+	}
+	if hz_pct(holdPeaks, 1) > 0.075 {
+		t.Errorf("hold size %v", hz_pct(holdPeaks, 1))
 	}
 }
 
