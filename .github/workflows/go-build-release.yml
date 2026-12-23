@@ -4,7 +4,9 @@ on:
   workflow_dispatch:
   push:
     tags:
-      - 'v*' # 匹配 v 开头的标签，如 v1.0.0
+      - 'v*'            # existing: release on v* tag
+    branches:
+      - '**'            # NEW: also build (not release) on any branch push
 
 jobs:
   build:
@@ -50,8 +52,18 @@ jobs:
       
     - name: test help
       run: ./go-touch-mapper -h
-    
+
+    # NEW: upload arm64 binary as Actions artifact on every build
+    - name: Upload arm64 artifact
+      uses: actions/upload-artifact@v4
+      with:
+        name: go-touch-mapper_arm64-${{ github.ref_name }}-${{ github.sha }}
+        path: go-touch-mapper_arm64
+        retention-days: 30
+
+    # EXISTING: GitHub Release — now gated to v* tags only (was unconditional)
     - name: Create GitHub release
+      if: startsWith(github.ref, 'refs/tags/v')
       uses: marvinpinto/action-automatic-releases@latest
       with:
         repo_token: "${{ secrets.GITHUB_TOKEN }}"
