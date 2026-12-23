@@ -136,8 +136,8 @@ func rand_offset() int32 {
 // Called every ~4ms tick. Tune with the three constants below.
 const (
 	drift_theta = 0.015 // pull back to centre per tick (lower = slower, wider drift)
-	drift_sigma = 0.17  // random push per tick, stationary sd = sigma/sqrt(2*theta) ~ 1 px
-	drift_limit = 2.5   // hard clamp in px
+	drift_sigma = 0.069 // random push per tick, stationary sd = sigma/sqrt(2*theta) ~ 0.4 px
+	drift_limit = 1.0   // hard clamp in px
 )
 
 type thumb_drift struct {
@@ -731,7 +731,11 @@ func (self *TouchHandler) handel_wheel_action(action int8, abs_x int32, abs_y in
 		}
 	} else if action == Wheel_action_move { //move
 		if self.wheel_id == -1 { //if there was no press before the move
-			self.wheel_id = self.touch_require(self.wheel_init_x, self.wheel_init_y, true)
+			ox, oy := int32(0), int32(0)
+			if self.hz.Load() != nil {
+				ox, oy = anchor_offset() // a thumb never lands on the same pixel twice; the held target itself stays put
+			}
+			self.wheel_id = self.touch_require(self.wheel_init_x+ox, self.wheel_init_y+oy, true)
 		}
 		self.touch_move(self.wheel_id, abs_x, abs_y, true)
 	}

@@ -80,7 +80,7 @@ func hz_default_params() hz_params {
 	c, p, w, d := hz_competitive_classes()
 	return hz_params{
 		TapMean: 82, TapSd: 15, TapMin: 50, TapMax: 150,
-		MajorAxisMax:  28,
+		MajorAxisMax:  255, // declared ABS_MT_TOUCH_MAJOR max, Android size = raw/255
 		MajorRampUpMs: 50, MajorRampDownMs: 40,
 		MajorStartMin: 2, MajorStartMax: 3,
 		MajorHoldSd: 2.5, MajorHoldLow: 3, MajorHoldStepMs: 24,

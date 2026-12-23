@@ -56,9 +56,8 @@ func (s hz_profile_stats) peak_range(lo_key, hi_key string) (hz_range, bool) {
 //	CLICK = taps p25..p95 | PRESS = short holds p25..p95 | WHEEL, DRAG = long holds p25..p75
 func hz_apply_profile(p *hz_params, f *hz_profile_file) []string {
 	var used []string
-	if f.Meta.MajorMax >= 1 && f.Meta.MajorMax <= 255 {
-		p.MajorAxisMax = f.Meta.MajorMax
-	}
+	// meta.touch_major_raw_max_observed is the largest value seen in the capture,
+	// not the axis declaration, so it does not change MajorAxisMax.
 	if r, ok := f.Taps.peak_range("p25", "p95"); ok {
 		p.Click.Peak = r
 		used = append(used, "CLICK peak")

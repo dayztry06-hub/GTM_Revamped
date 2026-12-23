@@ -73,7 +73,7 @@ func create_u_input_touch_screen() *os.File {
 	absMax[absMtPositionX] = 0x7ffffffe
 	absMax[absMtPositionY] = 0x7ffffffe
 
-	absMax[absMtTouchMajor] = 28 // same max as the reference panel (Lenovo Y700 Gen 3 capture), Android normalises by it
+	absMax[absMtTouchMajor] = 255 // standard driver max; 28 was only the largest value seen in the capture. Android size = raw/255
 	absMax[absMtWidthMajor] = 0
 	absMax[absMtPressure] = 1 // binary like the reference panel: raw 1 while down is MotionEvent pressure 1.0
 	absMax[absMtToolType] = 2   // evdev MT_TOOL_FINGER=0, MT_TOOL_PEN=1, MT_TOOL_PALM=2
