@@ -8,3 +8,6 @@ default.json
 go-touch-mapper_amd64
 .fuse_hidden*
 *.bin
+
+__pycache__/
+*.pyc

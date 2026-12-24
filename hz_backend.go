@@ -108,14 +108,14 @@ func (self *TouchHandler) hz_configure(cfg *simplejson.Json, mapper_path string)
 	rt.eng.set_scales(ds.Get("CLICK").MustFloat64(1), ds.Get("PRESS").MustFloat64(1), ds.Get("WHEEL").MustFloat64(1), ds.Get("DRAG").MustFloat64(1))
 	self.hz.Store(rt)
 	if b.Get("FORENSIC").MustBool(true) {
-		if path, err := hz_fx.start(filepath.Dir(mapper_path), b.Get("FORENSIC_MAX_MB").MustInt(40)); err != nil {
+		if path, err := hz_fx.start(filepath.Dir(mapper_path), b.Get("FORENSIC_MAX_MB").MustInt(80)); err != nil {
 			logger.Errorf("forensic log: %v", err)
 		} else {
 			logger.Infof("forensic log: %s (wheel and touch down/up only, CLOCK_MONOTONIC like getevent -t)", path)
 		}
 	}
-	hz_fx.note("cfg", -1, self.wheel_init_x, self.wheel_init_y, fmt.Sprintf("wheel_range=%d shift_range=%d screen=%dx%d settle_ms=%.0f return_ms=%.0f grace_ms=%.0f..%.0f", self.wheel_range, self.wheel_shift_range, self.rel_screen_x, self.rel_screen_y, params.WheelSettleMs, params.WheelReturnMs, params.GraceMin, params.GraceMax))
-	logger.Infof("humanizer wheel: settle=%.0f ms return=%.0f ms release grace=%.0f..%.0f ms (mean %.0f), 0 = off", params.WheelSettleMs, params.WheelReturnMs, params.GraceMin, params.GraceMax, params.GraceMean)
+	hz_fx.note("cfg", -1, self.wheel_init_x, self.wheel_init_y, fmt.Sprintf("wheel_range=%d shift_range=%d screen=%dx%d settle_ms=%.0f return_ms=%.0f rise_tau_ms=%.0f glide=%d grace_ms=%.0f..%.0f", self.wheel_range, self.wheel_shift_range, self.rel_screen_x, self.rel_screen_y, params.WheelSettleMs, params.WheelReturnMs, params.WheelRiseTauMs, b2i(params.ReleaseGlide), params.GraceMin, params.GraceMax))
+	logger.Infof("humanizer wheel: rise lag=%.0f ms (0 = off) spring settle=%.0f ms return=%.0f ms release grace=%.0f..%.0f ms (mean %.0f, 0 = off) release glide=%v", params.WheelRiseTauMs, params.WheelSettleMs, params.WheelReturnMs, params.GraceMin, params.GraceMax, params.GraceMean, params.ReleaseGlide)
 	logger.Infof("humanizer on: profile=%v misclick=%v floor=%v hold=%v wheel=%v touch_profile=%v touch_major axis max=%v frame=%.2f ms level click=%.1f press=%.1f wheel=%.1f", pname, rt.misclick, rt.floor, rt.hold, rt.wheel, used, params.MajorAxisMax, params.TickMs, params.Click.Level.Mean, params.Press.Level.Mean, params.Wheel.Level.Mean)
 }
 
@@ -172,6 +172,9 @@ func (self *TouchHandler) hz_move(id int32, x, y float64, major int32) {
 	if id != -1 && self.allocated_id[id] {
 		sx, sy := self.hz_scaled(x, y)
 		self.send_touch_control_pack_ex(TouchActionMove, id, sx, sy, major)
+		if hz_fx.enabled() {
+			hz_fx.note("mv", id, int32(x), int32(y), "engine")
+		}
 	}
 }
 

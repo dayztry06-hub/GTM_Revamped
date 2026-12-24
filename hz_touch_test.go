@@ -486,6 +486,7 @@ func hold_w(secs float64, scale float64, old_gating bool) (ts, ys []float64) {
 	var w wheel_walker
 	if !old_gating { // commit 5 had the stock underdamped pair
 		w.spring.k, w.spring.c = wheel_spring_for(wheel_settle_ms)
+		w.set_tau(wheel_rise_tau_ms)
 	}
 	lx, ly := cx+3, cy-4 // wheel_pos_last after a release: init + rand_offset
 	tx, ty := cx, cy-rng
@@ -523,7 +524,7 @@ func hold_w(secs float64, scale float64, old_gating bool) (ts, ys []float64) {
 func TestHzWheelWalkerHoldW(t *testing.T) {
 	const rng = 180.0
 	ts, ys := hold_w(30, 0.3, false)
-	// reaching full tilt: the spring has an e-fold of about 180 ms and 12% overshoot
+	// reaching full tilt: the rise lag has an e-fold of about 80 ms
 	reach := -1
 	for i, y := range ys {
 		if y >= rng-1.5 {
@@ -542,24 +543,24 @@ func TestHzWheelWalkerHoldW(t *testing.T) {
 		late = append(late, y)
 	}
 	t.Logf("reached %.1f px at %.2f s; after 2 s: min %.2f max %.2f mean %.3f sd %.3f px, last %.2f", rng, ts[reach], lo, hi, mean(late), math.Sqrt(hz_var(late)), ys[len(ys)-1])
-	if lo < rng-1.5 {
+	if lo < rng-3 {
 		t.Errorf("backward excursion: %.2f px forward travel after settling, target %.0f", lo, rng)
 	}
 	// no excursion at any time after the first arrival that exceeds the settled band,
 	// the overshoot of the spring is forward
 	for i := reach; i < len(ys); i++ {
-		if ys[i] < rng-1.5 {
+		if ys[i] < rng-3 {
 			t.Fatalf("at %.2f s forward travel fell to %.2f px", ts[i], ys[i])
 		}
-		if ys[i] > rng+1.5 {
+		if ys[i] > rng+3 {
 			t.Fatalf("at %.2f s forward travel overshot to %.2f px", ts[i], ys[i])
 		}
 	}
-	// monotonic approach: forward travel never decreases by more than 1.5 px from its running maximum
+	// monotonic approach: forward travel never decreases by more than 3 px (a real thumb wobbles 1 to 2 px along the push) from its running maximum
 	runmax := 0.0
 	for i, y := range ys {
 		runmax = math.Max(runmax, y)
-		if runmax-y > 1.5 {
+		if runmax-y > 3 {
 			t.Fatalf("at %.2f s travel %.2f is %.2f px behind its own maximum", ts[i], y, runmax-y)
 		}
 	}
@@ -612,6 +613,7 @@ func TestHzWheelWalkerBeatsOldGating(t *testing.T) {
 func TestHzWheelWalkerTransitions(t *testing.T) {
 	var w wheel_walker
 	w.spring.k, w.spring.c = wheel_spring_for(wheel_settle_ms)
+	w.set_tau(wheel_rise_tau_ms)
 	const cx, cy, rng = int32(300), int32(800), int32(180)
 	lx, ly := cx, cy
 	sent := 0

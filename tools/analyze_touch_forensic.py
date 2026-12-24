@@ -1,22 +1,25 @@
 #!/usr/bin/env python3
-"""Reads a touch forensic capture (tools/capture_touch_forensic.sh) and reports
-how the joystick and the long presses behave: speed, endpoint drift, direction
-flips with and without a lift, release behavior, press length and wander.
+"""Reads a touch forensic capture (tools/capture_touch_forensic.sh) and measures how the
+stick and the buttons behave: rise and settle curves, hold wander, lifts, landings, strafe
+cycles, reversals, circles, stop and go, taps, long presses, TOUCH_MAJOR, frame cadence,
+concurrency, and (mapper captures) the latency from key to panel.
 
-    python3 analyze_touch_forensic.py touch_forensic_real_120000.log
-    python3 analyze_touch_forensic.py capture.log --mapper-csv forensic_20261223_120000.csv --json out.json
+    python3 analyze_touch_forensic.py touch_forensic_real_x.log
+    python3 analyze_touch_forensic.py touch_forensic_mapper_x.log --mapper-csv forensic_mapper_x.csv
+    python3 analyze_touch_forensic.py mapper.log --compare real.log      (side by side table)
+    python3 analyze_touch_forensic.py real.log --calib calib.json        (every number as json)
 
-The capture is a getevent -lt log of the touch panel with a header. The same
-tool reads a capture of a real thumb and a capture of the mapper (the kernel
-module puts mapper touches on the panel too), so both can be compared side by
-side. --mapper-csv adds the mapper's own decisions (keys, grace, wheel moves).
-Standard library only.
+The capture is a getevent -lt log of the touch panel, one block per phase. The same tool reads
+a capture of a real thumb and one of the mapper (the kernel module puts mapper touches on the
+panel too). Standard library only.
 """
-import argparse, json, math, re, statistics as st, sys
+import argparse, bisect, gzip, json, math, re, statistics as st, sys
 
 EV = re.compile(r'\[\s*([\d.]+)\]\s+(?:/dev/input/event\d+:\s+)?(EV_\w+)\s+(\w+)\s+([0-9a-fA-F]+)')
+PRESS_PHASES = ('taps', 'tap', 'press', 'hold')
 
 
+# ------------------------------------------------------------------ small helpers
 def s32(h):
     v = int(h, 16)
     return v - (1 << 32) if v & 0x80000000 else v
@@ -24,45 +27,95 @@ def s32(h):
 
 def pct(a, q):
     a = sorted(a)
-    return a[min(len(a) - 1, max(0, int(round(q * (len(a) - 1)))))] if a else float('nan')
-
-
-def fmt(a, unit='', n=1):
     if not a:
-        return 'n/a'
-    return 'p10 %.*f  p50 %.*f  p90 %.*f  max %.*f%s (n=%d)' % (n, pct(a, .1), n, pct(a, .5), n, pct(a, .9), n, max(a), unit, len(a))
+        return float('nan')
+    k = q * (len(a) - 1)
+    lo = int(math.floor(k))
+    hi = min(len(a) - 1, lo + 1)
+    return a[lo] + (a[hi] - a[lo]) * (k - lo)
 
 
 def sd(a):
     return st.pstdev(a) if len(a) > 1 else 0.0
 
 
-# ---------------------------------------------------------------- capture file
+def mean(a):
+    return sum(a) / len(a) if a else float('nan')
+
+
+def clean(a):
+    return [x for x in a if x is not None and not (isinstance(x, float) and math.isnan(x))]
+
+
+def fmt(a, unit='', n=1):
+    a = clean(a)
+    if not a:
+        return 'n/a'
+    return 'p10 %.*f  p50 %.*f  p90 %.*f  max %.*f%s (n=%d)' % (n, pct(a, .1), n, pct(a, .5), n, pct(a, .9), n, max(a), unit, len(a))
+
+
+def p50(a):
+    a = clean(a)
+    return pct(a, .5) if a else None
+
+
+def f1(v, n=0):
+    return 'n/a' if v is None else '%.*f' % (n, v)
+
+
+def lag1(a):
+    if len(a) < 6:
+        return None
+    m = mean(a)
+    num = sum((a[i] - m) * (a[i - 1] - m) for i in range(1, len(a)))
+    den = sum((v - m) ** 2 for v in a)
+    return num / den if den else None
+
+
+def corr(a, b):
+    n = min(len(a), len(b))
+    if n < 8:
+        return None
+    a, b = a[:n], b[:n]
+    ma, mb = mean(a), mean(b)
+    num = sum((x - ma) * (y - mb) for x, y in zip(a, b))
+    den = math.sqrt(sum((x - ma) ** 2 for x in a) * sum((y - mb) ** 2 for y in b))
+    return num / den if den else None
+
+
+# ------------------------------------------------------------------ reading
 def read_capture(path):
-    hdr, phases, cur = {}, [], None
-    sect = None
-    with open(path, errors='replace') as f:
+    hdr, axes, phases, cur, sect = {}, [], [], None, None
+    op = gzip.open if path.endswith('.gz') else open
+    with op(path, 'rt', errors='replace') as f:
         for line in f:
             line = line.rstrip('\n')
             if line.startswith('### HEADER'):
                 sect = 'h'
+            elif line.startswith('### AXES'):
+                sect = 'a'
             elif line.startswith('### PHASE'):
-                cur = {'name': line.split(None, 2)[2].strip() if len(line.split(None, 2)) > 2 else 'phase', 'lines': []}
+                parts = line.split(None, 2)
+                cur = {'name': parts[2].strip() if len(parts) > 2 else 'phase', 'lines': []}
                 phases.append(cur)
                 sect = 'p'
             elif sect == 'h' and '=' in line:
                 k, v = line.split('=', 1)
                 hdr[k.strip()] = v.strip()
+            elif sect == 'a':
+                axes.append(line)
             elif sect == 'p':
                 cur['lines'].append(line)
-    if not phases:  # a bare getevent log
-        with open(path, errors='replace') as f:
-            phases = [{'name': 'all', 'lines': f.read().split('\n')}]
-    return hdr, phases
+            elif sect is None and EV.search(line):  # a bare getevent log
+                if cur is None:
+                    cur = {'name': 'all', 'lines': []}
+                    phases.append(cur)
+                cur['lines'].append(line)
+    return hdr, axes, phases
 
 
 class Panel:
-    """raw panel units to screen pixels (landscape surface), the way InputReader does it"""
+    """raw panel units to screen pixels (landscape surface)"""
 
     def __init__(self, hdr, rotation=None):
         self.xr = float(hdr.get('x_max', 16000)) + 1
@@ -71,8 +124,11 @@ class Panel:
             w, h = [float(v) for v in hdr.get('display', '2560x1600').lower().split('x')]
         except ValueError:
             w, h = 2560.0, 1600.0
-        self.wn, self.hn = min(w, h), max(w, h)  # natural (portrait) width and height
-        self.rot = rotation if rotation is not None else int(float(hdr.get('rotation', 1)))
+        self.wn, self.hn = min(w, h), max(w, h)
+        try:
+            self.rot = rotation if rotation is not None else int(float(hdr.get('rotation', 1)))
+        except ValueError:
+            self.rot = 1
 
     def px(self, X, Y, rot=None):
         r = self.rot if rot is None else rot
@@ -87,9 +143,8 @@ class Panel:
 
 
 def parse_contacts(lines):
-    """slot aware contacts: start, end, frames [(t, X, Y, major, pressure)]"""
-    slot, active, done, pend = 0, {}, [], {}
-    last = {}
+    """slot aware contacts and the SYN times. frame = (t, X, Y, major, pressure)"""
+    slot, active, done, pend, last, syn = 0, {}, [], {}, {}, []
     for line in lines:
         m = EV.search(line)
         if not m:
@@ -111,6 +166,7 @@ def parse_contacts(lines):
             elif code in ('ABS_MT_POSITION_X', 'ABS_MT_POSITION_Y', 'ABS_MT_TOUCH_MAJOR', 'ABS_MT_PRESSURE'):
                 pend.setdefault(slot, {})[code] = v
         elif typ == 'EV_SYN' and code == 'SYN_REPORT':
+            syn.append(ts)
             for sl, d in pend.items():
                 c = active.get(sl)
                 if c is None:
@@ -120,62 +176,29 @@ def parse_contacts(lines):
                 if 'ABS_MT_POSITION_X' in L and 'ABS_MT_POSITION_Y' in L:
                     c['frames'].append((ts, L['ABS_MT_POSITION_X'], L['ABS_MT_POSITION_Y'], L.get('ABS_MT_TOUCH_MAJOR', 0), L.get('ABS_MT_PRESSURE', 0)))
             pend = {}
-    for c in active.values():  # still down at the end of the phase
+    for c in active.values():
         if c['frames']:
             c['end'] = c['frames'][-1][0]
             c['open'] = True
             done.append(c)
     done.sort(key=lambda c: c['start'])
-    return [c for c in done if len(c['frames']) >= 2]
+    return [c for c in done if len(c['frames']) >= 2], syn
 
 
-# ---------------------------------------------------------------- geometry
-def to_px(panel, c, rot=None):
+def to_px(panel, c):
+    """frames in pixels, t relative to the landing: (t, x, y, major, pressure)"""
     out = []
     for t, X, Y, mj, pr in c['frames']:
-        x, y = panel.px(X, Y, rot)
-        out.append((t - c['start'], x, y, mj))
+        x, y = panel.px(X, Y)
+        out.append((t - c['start'], x, y, mj, pr))
     return out
 
 
-def stick_cfg(hdr):
-    """WHEEL and SCREEN come into the header as compact json fragments (cfg_wheel, cfg_screen)"""
-    try:
-        w = json.loads('{' + hdr['cfg_wheel'] + '}')['WHEEL']
-        scr = json.loads('{' + hdr['cfg_screen'] + '}')['SCREEN']['SIZE']
-        cx, cy = w['POS'][0] * scr[0], w['POS'][1] * scr[1]
-        rng = w['RANGE'] * scr[0]
-        srng = w['SHIFT_RANGE'] * scr[0] if w.get('SHIFT_RANGE_ENABLE') else None
-        return cx, cy, rng, srng
-    except (KeyError, ValueError, TypeError, IndexError):
-        return None
-
-
-def pick_rotation(panel, contacts, cfg, hdr):
-    """the header says it, but the capture can also tell: the rotation that lands the most
-    contact starts near the configured stick centre wins"""
-    if cfg is None:
-        return panel.rot
-    cx, cy, rng, srng = cfg
-    best, score = panel.rot, -1
-    for r in (0, 1, 2, 3):
-        n = 0
-        for c in contacts:
-            x, y = panel.px(c['frames'][0][1], c['frames'][0][2], r)
-            if math.hypot(x - cx, y - cy) < 2.2 * (srng or rng):
-                n += 1
-        if n > score or (n == score and r == panel.rot):
-            best, score = r, n
-    return best
-
-
-# ---------------------------------------------------------------- stick contacts
-def hold_resample(pts, dt=0.008):
-    """sample and hold on a fixed grid: the kernel only reports a frame when a value changed,
-    so a quiet thumb produces few frames and the statistics have to be weighted by time"""
-    out, j = [], 0
+def hold_resample(pts, dt=0.004):
+    """sample and hold on a fixed grid. the kernel only reports a frame when something changed,
+    so a quiet thumb makes few frames and statistics have to be weighted by time"""
+    out, j, k = [], 0, 0
     t_end = pts[-1][0]
-    k = 0
     while k * dt <= t_end + 1e-9:
         tt = k * dt
         while j + 1 < len(pts) and pts[j + 1][0] <= tt:
@@ -185,126 +208,583 @@ def hold_resample(pts, dt=0.008):
     return out
 
 
-def analyse_stick(c, pts, cfg):
-    pts = hold_resample(pts)
-    t = [p[0] for p in pts]
-    ax, ay = pts[0][1], pts[0][2]
-    dx = [p[1] - ax for p in pts]
-    dy = [p[2] - ay for p in pts]
+# ------------------------------------------------------------------ config in the header
+def screen_size(hdr):
+    try:
+        s = json.loads('{' + hdr['cfg_screen'] + '}')['SCREEN']['SIZE']
+        return float(s[0]), float(s[1])
+    except (KeyError, ValueError, TypeError, IndexError):
+        return None
+
+
+def stick_cfg(hdr):
+    try:
+        w = json.loads('{' + hdr['cfg_wheel'] + '}')['WHEEL']
+        scr = screen_size(hdr)
+        cx, cy = w['POS'][0] * scr[0], w['POS'][1] * scr[1]
+        rng = w['RANGE'] * scr[0]
+        srng = w['SHIFT_RANGE'] * scr[0] if w.get('SHIFT_RANGE_ENABLE') else None
+        return cx, cy, rng, srng
+    except (KeyError, ValueError, TypeError, IndexError):
+        return None
+
+
+KEYRE = re.compile(r'"([A-Z_0-9]+)":\{[^{}]*?"POS":\[([0-9.eE+-]+),([0-9.eE+-]+)\]')
+
+
+def key_positions(hdr):
+    scr = screen_size(hdr)
+    if not scr:
+        return []
+    out = []
+    for m in KEYRE.finditer(hdr.get('cfg_keymaps', '')):
+        if m.group(1) in ('WHEEL', 'MOUSE'):
+            continue
+        out.append((m.group(1), float(m.group(2)) * scr[0], float(m.group(3)) * scr[1]))
+    return out
+
+
+def pick_rotation(panel, contacts, cfg):
+    """the header rotation wins unless no contact lands near the configured stick under it"""
+    if cfg is None or not contacts:
+        return panel.rot
+    cx, cy, rng, srng = cfg
+    reach = 1.3 * (srng or rng)
+
+    def score(r):
+        n = 0
+        for c in contacts:
+            x, y = panel.px(c['frames'][0][1], c['frames'][0][2], r)
+            if math.hypot(x - cx, y - cy) < reach:
+                n += 1
+        return n
+    if score(panel.rot) > 0:
+        return panel.rot
+    return max((0, 1, 2, 3), key=score)
+
+
+# ------------------------------------------------------------------ stick contact metrics
+RISE_AT = (20, 40, 60, 80, 100, 150, 200, 300, 400, 600)
+
+
+def stick_metrics(pts):
+    """pts: raw frames (t, x, y, major, pressure) in px, t from the landing"""
+    g = hold_resample(pts)
+    t = [p[0] for p in g]
+    ax, ay = g[0][1], g[0][2]
+    dx = [p[1] - ax for p in g]
+    dy = [p[2] - ay for p in g]
     r = [math.hypot(a, b) for a, b in zip(dx, dy)]
-    dur = t[-1]
-    n = len(pts)
-    res = {'dur': dur, 'frames': n, 'rmax': max(r), 'land_dx': None, 'land_dy': None}
-    if cfg:
-        res['land_dx'], res['land_dy'] = ax - cfg[0], ay - cfg[1]
-    # hold radius: median radius over the frames that sit at 92 percent or more of the furthest reach
-    top = [i for i, v in enumerate(r) if v >= 0.92 * res['rmax']]
-    rh = st.median([r[i] for i in top]) if top else res['rmax']
+    n = len(g)
+    res = {'dur': t[-1], 'frames': len(pts), 'rmax': max(r)}
+    rmax = res['rmax']
+    top = [i for i, v in enumerate(r) if v >= 0.92 * rmax] if rmax > 0 else [0]
+    rh = st.median([r[i] for i in top])
+    i_hold, j_hold = top[0], top[-1]
     res['rhold'] = rh
-    i_hold = top[0] if top else 0
-    # the hold ends where the radius last stays at 92 percent or more
-    j_hold = top[-1] if top else n - 1
     res['hold_ms'] = (t[j_hold] - t[i_hold]) * 1000
-    # speed to the hold radius, from the first frame that moved past 3 px
-    if rh >= 30:
-        i0 = next((i for i, v in enumerate(r) if v > 3), None)
-        if i0 is not None:
-            res['t_move'] = t[i0]
-            for q, name in ((0.5, 't50'), (0.9, 't90'), (0.98, 't98')):
-                j = next((i for i in range(i0, n) if r[i] >= q * rh), None)
-                if j is not None:
-                    res[name] = (t[j] - t[i0]) * 1000
-        # hold wander over the stretch that is held at the hold radius, 250 ms after the arrival
+    res['overshoot_pct'] = (rmax / rh - 1) * 100 if rh > 0 else 0
+    i0 = next((i for i, v in enumerate(r) if v > 3), None)
+    res['t_move_ms'] = t[i0] * 1000 if i0 is not None else None
+    res['first_jump'] = math.hypot(pts[1][1] - pts[0][1], pts[1][2] - pts[0][2])
+    if rh >= 30 and i0 is not None:
+        hx = st.median(dx[i_hold:j_hold + 1])
+        hy = st.median(dy[i_hold:j_hold + 1])
+        res['ang'] = math.degrees(math.atan2(-hy, hx))
+        for q, name in ((0.5, 't50'), (0.8, 't80'), (0.9, 't90'), (0.98, 't98')):
+            j = next((i for i in range(i0, n) if r[i] >= q * rh), None)
+            res[name] = (t[j] - t[i0]) * 1000 if j is not None else None
+        if res['hold_ms'] >= 300:
+            curve = {}
+            for ms in RISE_AT:
+                k = i0 + int(round(ms / 4.0))
+                curve[ms] = min(1.5, r[k] / rh) if k < n else None
+            res['curve'] = curve
+        L = math.hypot(hx, hy) or 1
+        jr = next((i for i in range(i0, n) if r[i] >= 0.9 * rh), i0)
+        res['straight_px'] = max([abs(-dx[i] * hy + dy[i] * hx) / L for i in range(i0, jr + 1)] or [0])
         k0 = next((i for i in range(i_hold, j_hold + 1) if t[i] >= t[i_hold] + 0.25), None)
-        seg = [(dx[i], dy[i]) for i in range(k0, j_hold + 1)] if k0 is not None else []
-        seg = [(a_, b_) for a_, b_ in seg if abs(math.hypot(a_, b_) - rh) < 0.15 * rh]
-        if len(seg) > 30:
-            ux, uy = (sum(a_ for a_, b_ in seg) / len(seg)), (sum(b_ for a_, b_ in seg) / len(seg))
-            L = math.hypot(ux, uy) or 1
-            if L >= 0.7 * rh:  # a contact that held several directions has no single aim to measure against
-                along = [((a_ * ux + b_ * uy) / L) for a_, b_ in seg]
-                across = [((-a_ * uy + b_ * ux) / L) for a_, b_ in seg]
-                res['hold_along_sd'], res['hold_across_sd'] = sd(along), sd(across)
-                res['hold_across_pp'] = max(across) - min(across)
-                res['hold_along_pp'] = max(along) - min(along)
-        # drift of the radius over the last second of the hold
-        last = [(tt, v) for tt, v in zip(t[:j_hold + 1], r[:j_hold + 1]) if tt >= t[j_hold] - 1.0]
-        if len(last) > 20 and last[-1][0] - last[0][0] > 0.6:
-            mt = sum(a_ for a_, _ in last) / len(last)
-            mv = sum(b_ for _, b_ in last) / len(last)
-            den = sum((a_ - mt) ** 2 for a_, _ in last) or 1
-            res['drift_pxs'] = sum((a_ - mt) * (b_ - mv) for a_, b_ in last) / den
-    # peak speed over 40 ms
-    pk = 0.0
-    j = 0
+        if k0 is not None and j_hold - k0 > 60 and res['hold_ms'] >= 500:
+            seg = [(dx[i], dy[i]) for i in range(k0, j_hold + 1) if abs(r[i] - rh) < 0.15 * rh]
+            if len(seg) > 60:
+                ux = mean([a for a, b in seg])
+                uy = mean([b for a, b in seg])
+                L2 = math.hypot(ux, uy) or 1
+                if L2 >= 0.7 * rh:
+                    along = [(a * ux + b * uy) / L2 for a, b in seg]
+                    across = [(-a * uy + b * ux) / L2 for a, b in seg]
+                    res['across_sd'], res['along_sd'] = sd(across), sd(along)
+                    res['across_pp'], res['along_pp'] = max(across) - min(across), max(along) - min(along)
+                    last = [(tt, v) for tt, v in zip(t[k0:j_hold + 1], r[k0:j_hold + 1]) if tt >= t[j_hold] - 1.0]
+                    if len(last) > 40 and last[-1][0] - last[0][0] > 0.6:
+                        mt, mv = mean([a for a, _ in last]), mean([b for _, b in last])
+                        den = sum((a - mt) ** 2 for a, _ in last) or 1
+                        res['along_trend'] = sum((a - mt) * (b - mv) for a, b in last) / den
+    pk, pk_t, j = 0.0, 0.0, 0
     for i in range(n):
-        while t[i] - t[j] > 0.04:
+        while t[i] - t[j] > 0.02:
             j += 1
         if t[i] > t[j]:
-            pk = max(pk, math.hypot(dx[i] - dx[j], dy[i] - dy[j]) / (t[i] - t[j]))
+            v = math.hypot(dx[i] - dx[j], dy[i] - dy[j]) / (t[i] - t[j])
+            if v > pk:
+                pk, pk_t = v, t[i]
     res['peak_speed'] = pk
-    # lift: where and how long after the last real motion
+    res['peak_at_ms'] = (pk_t - t[i0]) * 1000 if i0 is not None else None
     res['lift_r'] = r[-1]
-    res['lift_frac'] = r[-1] / res['rmax'] if res['rmax'] > 0 else 0
+    res['lift_frac'] = r[-1] / rmax if rmax > 0 else 0
+    j = max(0, n - 13)
+    res['lift_speed'] = math.hypot(dx[-1] - dx[j], dy[-1] - dy[j]) / max(t[-1] - t[j], 1e-3)
     k = n - 1
-    while k > 0 and math.hypot(dx[k] - dx[k - 1], dy[k] - dy[k - 1]) / max(t[k] - t[k - 1], 1e-3) < 30:
+    while k > 0 and math.hypot(dx[k] - dx[k - 1], dy[k] - dy[k - 1]) / 0.004 < 30:
         k -= 1
     res['idle_before_lift'] = (t[-1] - t[k]) * 1000
-    # direction reversals on the principal axis without a lift
-    if res['rmax'] > 30:
-        mx, my = sum(dx) / n, sum(dy) / n
-        sxx = sum((a - mx) ** 2 for a in dx)
-        syy = sum((b - my) ** 2 for b in dy)
-        sxy = sum((a - mx) * (b - my) for a, b in zip(dx, dy))
-        th = 0.5 * math.atan2(2 * sxy, sxx - syy)
-        pc = [a * math.cos(th) + b * math.sin(th) for a, b in zip(dx, dy)]
-        amp = max(abs(v) for v in pc)
-        side, flips, last_i = 0, [], 0
-        for i, v in enumerate(pc):
-            s = 1 if v > 0.4 * amp else -1 if v < -0.4 * amp else 0
-            if s != 0:
-                if side != 0 and s != side:
-                    flips.append((t[last_i], t[i]))
-                side, last_i = s, i
-        res['reversals'] = len(flips)
-        res['sweeps_ms'] = [(b - a) * 1000 for a, b in flips]
     return res
 
 
-def classify(pts_by_contact, cfg, panel):
-    """stick contact: lands within reach of the stick centre. press: anything else that lasts 0.35 s or more."""
-    stick, press = [], []
-    for c, pts in pts_by_contact:
-        x0, y0 = pts[0][1], pts[0][2]
-        dur = pts[-1][0]
+def axis_cycles(t, s, zone=0.2):
+    """cycles of a 1D back and forth series: dwell in each end zone, sweeps between, extremes,
+    period. t in seconds. None when the series does not swing"""
+    a = [v for tt, v in zip(t, s) if tt > 0.3] or s
+    lo, hi = pct(a, 0.05), pct(a, 0.95)
+    span = hi - lo
+    if span < 100:
+        return None
+    zl, zr = lo + zone * span, hi - zone * span
+    zn = ['L' if v < zl else 'R' if v > zr else 'M' for v in s]
+    segs, cur, b0 = [], zn[0], 0
+    for i in range(1, len(s)):
+        if zn[i] != cur:
+            segs.append((cur, b0, i - 1))
+            cur, b0 = zn[i], i
+    segs.append((cur, b0, len(s) - 1))
+    out = {'span': span, 'dwell_L': [], 'dwell_R': [], 'ext_L': [], 'ext_R': [], 'sweep_ms': [],
+           'sweep_peak': [], 'over_L': [], 'over_R': [], 'period_ms': [], 'turns': 0}
+    last, ent = None, {'L': None, 'R': None}
+    sweeps = {'LR': [], 'RL': []}
+    for z, a_, b_ in [q for q in segs if q[0] in 'LR']:
+        seg = s[a_:b_ + 1]
+        d = (t[b_] - t[a_]) * 1000
+        if z == 'L':
+            out['dwell_L'].append(d)
+            out['ext_L'].append(min(seg))
+            out['over_L'].append((st.median(seg) - min(seg)) / span * 100)
+        else:
+            out['dwell_R'].append(d)
+            out['ext_R'].append(max(seg))
+            out['over_R'].append((max(seg) - st.median(seg)) / span * 100)
+        if ent[z] is not None:
+            out['period_ms'].append((t[a_] - ent[z]) * 1000)
+        ent[z] = t[a_]
+        if last and last[0] != z:
+            out['turns'] += 1
+            out['sweep_ms'].append((t[a_] - t[last[2]]) * 1000)
+            i1, i2 = last[2], a_
+            pk = 0.0
+            for i in range(i1 + 5, i2 + 1):
+                pk = max(pk, abs(s[i] - s[i - 5]) / (t[i] - t[i - 5]))
+            out['sweep_peak'].append(pk)
+            sweeps[last[0] + z].append((i1, i2))
+        last = (z, a_, b_)
+    curve = {}
+    for key, lst in sweeps.items():
+        rows = []
+        for i1, i2 in lst:
+            row = []
+            for ms in range(0, 161, 20):
+                i = min(len(s) - 1, i1 + int(ms / 4))
+                v = (s[i] - lo) / span
+                row.append(v if key == 'LR' else 1 - v)
+            rows.append(row)
+        if rows:
+            curve[key] = [p50([r_[k] for r_ in rows]) for k in range(9)]
+    out['curve'] = curve
+    return out
+
+
+def fit_circle(xs, ys):
+    """algebraic least squares circle: x^2+y^2 = 2ax+2by+c"""
+    n = len(xs)
+    if n < 10:
+        return None
+    sx, sy = sum(xs), sum(ys)
+    sxx = sum(x * x for x in xs)
+    syy = sum(y * y for y in ys)
+    sxy = sum(x * y for x, y in zip(xs, ys))
+    sz = sum(x * x + y * y for x, y in zip(xs, ys))
+    sxz = sum(x * (x * x + y * y) for x, y in zip(xs, ys))
+    syz = sum(y * (x * x + y * y) for x, y in zip(xs, ys))
+    A = [[sxx, sxy, sx], [sxy, syy, sy], [sx, sy, n]]
+    B = [sxz / 2.0, syz / 2.0, sz / 2.0]
+
+    def det(m):
+        return (m[0][0] * (m[1][1] * m[2][2] - m[1][2] * m[2][1]) - m[0][1] * (m[1][0] * m[2][2] - m[1][2] * m[2][0])
+                + m[0][2] * (m[1][0] * m[2][1] - m[1][1] * m[2][0]))
+    D = det(A)
+    if abs(D) < 1e-9:
+        return None
+    sol = []
+    for k in range(3):
+        M = [row[:] for row in A]
+        for i in range(3):
+            M[i][k] = B[i]
+        sol.append(det(M) / D)
+    a, b, c = sol  # the system above solves for (a, b, c/2): the right side was halved
+    R2 = 2 * c + a * a + b * b
+    return (a, b, math.sqrt(R2)) if R2 > 0 else None
+
+
+# ------------------------------------------------------------------ classification
+class Item:
+    def __init__(self, c, pts, phase):
+        self.c, self.pts, self.phase = c, pts, phase
+        self.start, self.end = c['start'], c['end']
+        self.x0, self.y0 = pts[0][1], pts[0][2]
+        self.dur = pts[-1][0]
+        self.exc = max(math.hypot(p[1] - self.x0, p[2] - self.y0) for p in pts)
+        self.kind = 'other'
+        self.key = None
+
+
+def classify(items, cfg, keys, hdr):
+    scr = screen_size(hdr) or (2560.0, 1600.0)
+    for it in items:
+        ph = it.phase
+        near = None
+        for name, kx, ky in keys:
+            d = math.hypot(it.x0 - kx, it.y0 - ky)
+            if d < 110 and (near is None or d < near[1]):
+                near = (name, d)
         if cfg:
             cx, cy, rng, srng = cfg
-            if math.hypot(x0 - cx, y0 - cy) < 2.2 * (srng or rng) and dur >= 0.25:
-                stick.append((c, pts))
-                continue
-        elif x0 < 0.45 * panel.hn and y0 > 0.45 * panel.wn and dur >= 0.25:
-            stick.append((c, pts))
+            in_zone = math.hypot(it.x0 - cx, it.y0 - cy) < 2.2 * (srng or rng)
+        else:
+            in_zone = it.x0 < 0.45 * scr[0] and it.y0 > 0.45 * scr[1]
+        press_phase = any(k in ph for k in PRESS_PHASES)
+        if 'combo' in ph:
+            it.kind = 'stick' if (in_zone and it.dur >= 1.0 and it.exc >= 100) else 'press'
+        elif press_phase:
+            it.kind = 'press'
+        elif near and it.exc < 120 and not (in_zone and it.exc >= 100):
+            it.kind = 'press'
+        elif in_zone and (it.dur >= 0.25 or any(k in ph for k in ('flick', 'stopgo', 'free'))):
+            it.kind = 'stick'
+        elif it.dur >= 0.35:
+            it.kind = 'press'
+        if it.kind == 'press' and near:
+            it.key = near[0]
+
+
+# ------------------------------------------------------------------ report
+class Out:
+    def __init__(self):
+        self.lines, self.M, self.J = [], {}, {}
+
+    def p(self, s=''):
+        self.lines.append(s)
+
+    def metric(self, key, vals, unit='', n=1, label=None):
+        a = clean(vals)
+        self.p('  %-38s %s' % (label or key, fmt(a, unit, n)))
+        if a:
+            self.M[key] = pct(a, .5)
+            self.J[key] = {'p10': pct(a, .1), 'p50': pct(a, .5), 'p90': pct(a, .9), 'n': len(a)}
+
+
+def agg(rows, key):
+    return [r.get(key) for r in rows if r.get(key) is not None]
+
+
+def report_pushes(o, name, rows):
+    o.p('\n== %s: %d stick contacts' % (name, len(rows)))
+    if not rows:
+        return
+    o.metric(name + '.dur_s', agg(rows, 'dur'), ' s', 2, 'contact length')
+    o.metric(name + '.rhold', agg(rows, 'rhold'), ' px', 0, 'hold radius from landing')
+    o.metric(name + '.hold_ms', agg(rows, 'hold_ms'), ' ms', 0, 'time held at the radius')
+    for k in ('t50', 't80', 't90', 't98'):
+        o.metric(name + '.' + k, agg(rows, k), ' ms', 0, 'rise to %s%% of the hold radius' % k[1:])
+    o.metric(name + '.t_move_ms', agg(rows, 't_move_ms'), ' ms', 0, 'landing to first 3 px of motion')
+    o.metric(name + '.peak_speed', agg(rows, 'peak_speed'), ' px/s', 0, 'peak speed (20 ms)')
+    o.metric(name + '.peak_at_ms', agg(rows, 'peak_at_ms'), ' ms', 0, 'peak speed after the first move')
+    o.metric(name + '.overshoot_pct', agg(rows, 'overshoot_pct'), ' %', 1, 'overshoot of the hold radius')
+    o.metric(name + '.straight_px', agg(rows, 'straight_px'), ' px', 1, 'path off the straight line (rise)')
+    o.metric(name + '.across_sd', agg(rows, 'across_sd'), ' px', 2, 'hold wander sideways sd')
+    o.metric(name + '.across_pp', agg(rows, 'across_pp'), ' px', 1, 'hold wander sideways peak to peak')
+    o.metric(name + '.along_sd', agg(rows, 'along_sd'), ' px', 2, 'hold wander along the push sd')
+    o.metric(name + '.along_pp', agg(rows, 'along_pp'), ' px', 1, 'hold wander along peak to peak')
+    o.metric(name + '.along_trend', [abs(v) for v in agg(rows, 'along_trend')], ' px/s', 2, 'radius creep over the last second')
+    o.metric(name + '.first_jump', agg(rows, 'first_jump'), ' px', 1, 'first frame after the landing')
+    o.metric(name + '.lift_frac', [v * 100 for v in agg(rows, 'lift_frac')], ' %', 0, 'radius at the lift (of the reach)')
+    o.metric(name + '.lift_speed', agg(rows, 'lift_speed'), ' px/s', 0, 'speed in the last 50 ms before lift')
+    o.metric(name + '.idle_before_lift', agg(rows, 'idle_before_lift'), ' ms', 0, 'still time before the lift')
+    curves = [r['curve'] for r in rows if r.get('curve')]
+    if curves:
+        o.p('  rise curve, share of the hold radius after the first move (p10 / p50 / p90), n=%d' % len(curves))
+        cur = {}
+        for ms in RISE_AT:
+            v = clean([c.get(ms) for c in curves])
+            if v:
+                o.p('    %4d ms   %.2f / %.2f / %.2f' % (ms, pct(v, .1), pct(v, .5), pct(v, .9)))
+                cur[ms] = [pct(v, .1), pct(v, .5), pct(v, .9)]
+        o.J[name + '.rise_curve'] = cur
+    if name.startswith('dirs') and any(r.get('ang') is not None for r in rows):
+        o.p('  by direction (math angle, up = 90):')
+        for lo in range(-180, 180, 45):
+            sel = [r for r in rows if r.get('ang') is not None and abs((r['ang'] - lo + 180) % 360 - 180) <= 22.5]
+            if sel:
+                o.p('    %5d deg  n=%d  reach p50 %s  t90 p50 %s  across_sd p50 %s' % (
+                    lo, len(sel), f1(p50(agg(sel, 'rhold'))), f1(p50(agg(sel, 't90'))), f1(p50(agg(sel, 'across_sd')), 2)))
+
+
+def lift_landing(o, name, items):
+    if len(items) < 2:
+        return
+    gaps, d_land, d_lift = [], [], []
+    for a, b in zip(items, items[1:]):
+        if b.phase != a.phase:
             continue
-        if dur >= 0.35:
-            press.append((c, pts))
-    return stick, press
+        gap = (b.start - a.end) * 1000
+        gaps.append(gap)
+        if gap < 3000:
+            d_land.append(math.hypot(b.x0 - a.x0, b.y0 - a.y0))
+            d_lift.append(math.hypot(b.x0 - a.pts[-1][1], b.y0 - a.pts[-1][2]))
+    o.p('\n== %s: lifts and landings (%d contacts)' % (name, len(items)))
+    o.metric(name + '.gap_ms', gaps, ' ms', 0, 'lift to the next landing')
+    o.p('  gaps under 400 ms: %d of %d' % (len([g for g in gaps if g < 400]), len(gaps)))
+    o.metric(name + '.relanding_from_land', d_land, ' px', 1, 'next landing vs previous landing')
+    o.metric(name + '.relanding_from_lift', d_lift, ' px', 1, 'next landing vs previous lift point')
+    xs, ys = [i.x0 for i in items], [i.y0 for i in items]
+    o.p('  landing spread: x sd %.1f px, y sd %.1f px (mean %.0f, %.0f)' % (sd(xs), sd(ys), mean(xs), mean(ys)))
+    o.M[name + '.land_x_sd'], o.M[name + '.land_y_sd'] = sd(xs), sd(ys)
 
 
-def analyse_press(c, pts):
-    t = [p[0] for p in pts]
-    ax, ay = pts[0][1], pts[0][2]
-    rel = [(p[1] - ax, p[2] - ay) for p in pts]
-    r = [math.hypot(a, b) for a, b in rel]
-    mj = [p[3] for p in pts if p[3] > 0]
-    steps = [abs(mj[i] - mj[i - 1]) for i in range(1, len(mj))]
-    return {'dur': t[-1], 'excursion': max(r), 'sd': math.hypot(sd([a for a, b in rel]), sd([b for a, b in rel])),
-            'major_mean': st.mean(mj) if mj else 0, 'major_sd': sd(mj), 'major_max': max(mj) if mj else 0,
-            'step1': sum(1 for s in steps if s == 1) / len(steps) if steps else 0}
+def report_strafe(o, name, items):
+    longs = [i for i in items if i.dur >= 2.0]
+    o.p('\n== %s: %d stick contacts, %d long, %d lifts inside the phase' % (name, len(items), len(longs), max(0, len(items) - 1)))
+    o.M[name + '.touches'] = len(items)
+    allc = {k: [] for k in ('dwell_L', 'dwell_R', 'ext_L', 'ext_R', 'sweep_ms', 'sweep_peak', 'over_L', 'over_R', 'period_ms', 'span')}
+    curves = {'LR': [], 'RL': []}
+    turns = 0
+    for it in longs:
+        g = hold_resample(it.pts)
+        t = [p[0] for p in g]
+        x0 = g[0][1]
+        res = axis_cycles(t, [p[1] - x0 for p in g])
+        if not res:
+            continue
+        turns += res['turns']
+        allc['span'].append(res['span'])
+        for k in allc:
+            if k != 'span':
+                allc[k] += res[k]
+        for k, v in res['curve'].items():
+            curves[k].append(v)
+    o.p('  turns detected: %d' % turns)
+    o.metric(name + '.span', allc['span'], ' px', 0, 'left to right span')
+    o.metric(name + '.ext_L', allc['ext_L'], ' px', 0, 'left end (from the landing)')
+    o.metric(name + '.ext_R', allc['ext_R'], ' px', 0, 'right end (from the landing)')
+    o.metric(name + '.dwell_L', allc['dwell_L'], ' ms', 0, 'dwell at the left end')
+    o.metric(name + '.dwell_R', allc['dwell_R'], ' ms', 0, 'dwell at the right end')
+    o.metric(name + '.sweep_ms', allc['sweep_ms'], ' ms', 0, 'time crossing the middle 60%')
+    o.metric(name + '.sweep_peak', allc['sweep_peak'], ' px/s', 0, 'peak speed in a sweep')
+    o.metric(name + '.period_ms', allc['period_ms'], ' ms', 0, 'full cycle (end to the same end)')
+    o.metric(name + '.over_L', allc['over_L'], ' %', 1, 'left end overshoot (of the span)')
+    o.metric(name + '.over_R', allc['over_R'], ' %', 1, 'right end overshoot (of the span)')
+    for k, rows in curves.items():
+        if rows:
+            cv = [p50([r[i] for r in rows]) for i in range(9)]
+            o.p('  sweep %s, share of the span every 20 ms after leaving the end zone: %s' % (k, ' '.join(f1(v, 2) for v in cv)))
+            o.J[name + '.sweep_curve_' + k] = cv
 
 
-# ---------------------------------------------------------------- mapper csv
+def report_reverse(o, name, items):
+    o.p('\n== %s: %d stick contacts' % (name, len(items)))
+    acc = {k: [] for k in ('sweep_ms', 'sweep_peak', 'dwell_L', 'dwell_R', 'span')}
+    for it in [i for i in items if i.dur >= 1.5]:
+        g = hold_resample(it.pts)
+        t = [p[0] for p in g]
+        x = [p[1] - g[0][1] for p in g]
+        y = [p[2] - g[0][2] for p in g]
+        mx, my = mean(x), mean(y)
+        sxx = sum((a - mx) ** 2 for a in x)
+        syy = sum((b - my) ** 2 for b in y)
+        sxy = sum((a - mx) * (b - my) for a, b in zip(x, y))
+        th = 0.5 * math.atan2(2 * sxy, sxx - syy)
+        res = axis_cycles(t, [a * math.cos(th) + b * math.sin(th) for a, b in zip(x, y)])
+        if res:
+            for k in acc:
+                v = res[k]
+                acc[k] += v if isinstance(v, list) else [v]
+    o.metric(name + '.span', acc['span'], ' px', 0, 'span along the main axis')
+    o.metric(name + '.sweep_ms', acc['sweep_ms'], ' ms', 0, 'time crossing the middle 60%')
+    o.metric(name + '.sweep_peak', acc['sweep_peak'], ' px/s', 0, 'peak speed')
+    o.metric(name + '.dwell_L', acc['dwell_L'], ' ms', 0, 'dwell at one end')
+    o.metric(name + '.dwell_R', acc['dwell_R'], ' ms', 0, 'dwell at the other end')
+
+
+def report_circles(o, name, items):
+    o.p('\n== %s: %d stick contacts' % (name, len(items)))
+    rad, dev, per, jit = [], [], [], []
+    for it in [i for i in items if i.dur >= 1.5]:
+        g = hold_resample(it.pts)
+        xs, ys = [p[1] for p in g], [p[2] for p in g]
+        fit = fit_circle(xs[::3], ys[::3])
+        if not fit:
+            continue
+        a, b, R = fit
+        if R < 25 or R > 2000:
+            continue
+        rad.append(R)
+        dev.append(sd([math.hypot(x - a, y - b) - R for x, y in zip(xs, ys)]) / R * 100)
+        ang = [math.atan2(y - b, x - a) for x, y in zip(xs, ys)]
+        un = [ang[0]]
+        for v in ang[1:]:
+            un.append(un[-1] + (v - un[-1] + math.pi) % (2 * math.pi) - math.pi)
+        w = 50
+        om = [abs((un[i + w] - un[i]) / (w * 0.004)) / (2 * math.pi) for i in range(0, len(un) - w, 25)]
+        om = [v for v in om if v > 0.2]
+        if om:
+            per += [1000.0 / v for v in om]
+            jit.append(sd(om) / mean(om) * 100)
+    o.metric(name + '.radius', rad, ' px', 0, 'fitted circle radius')
+    o.metric(name + '.radial_dev', dev, ' %', 1, 'radius wobble sd (of the radius)')
+    o.metric(name + '.rev_period_ms', per, ' ms', 0, 'time for one turn (200 ms windows)')
+    o.metric(name + '.speed_jitter', jit, ' %', 0, 'turn speed variation in a contact')
+
+
+def report_free(o, name, items, phase_len):
+    o.p('\n== %s: %d stick contacts over %.0f s' % (name, len(items), phase_len))
+    if not items:
+        return
+    on = sum(i.dur for i in items)
+    o.p('  thumb on the stick %.0f%% of the time, %.1f touches per minute' % (on / phase_len * 100 if phase_len else 0, len(items) / phase_len * 60 if phase_len else 0))
+    sp, rr = [], []
+    for it in items:
+        g = hold_resample(it.pts, 0.02)
+        for a, b in zip(g, g[1:]):
+            sp.append(math.hypot(b[1] - a[1], b[2] - a[2]) / 0.02)
+        rr += [math.hypot(p[1] - g[0][1], p[2] - g[0][2]) for p in g]
+    o.metric(name + '.speed_moving', [v for v in sp if v > 30], ' px/s', 0, 'speed while moving (20 ms)')
+    if rr:
+        o.p('  time by radius: ' + ' '.join('%s %.0f%%' % (lab, 100.0 * sum(1 for v in rr if lo <= v < hi) / len(rr)) for lab, lo, hi in (('<10px', 0, 10), ('10-100', 10, 100), ('100-250', 100, 250), ('250-350', 250, 350), ('>350', 350, 1e9))))
+
+
+def major_stats(o, name, items):
+    lvl, sdv, ar, steps, spd, land, lift = [], [], [], [], [], [], []
+    for it in items:
+        mj = [p[3] for p in it.pts if p[3] > 0]
+        if len(mj) < 6:
+            continue
+        lvl.append(mean(mj))
+        sdv.append(sd(mj))
+        a1 = lag1(mj)
+        if a1 is not None:
+            ar.append(a1)
+        steps += [abs(mj[i] - mj[i - 1]) for i in range(1, len(mj))]
+        land.append(mj[:8])
+        lift.append(mj[-5:])
+        vs, ms = [], []
+        for a, b in zip(it.pts, it.pts[1:]):
+            dt = b[0] - a[0]
+            if dt > 0.004 and b[3] > 0:
+                vs.append(math.hypot(b[1] - a[1], b[2] - a[2]) / dt)
+                ms.append(b[3])
+        c = corr(vs, ms)
+        if c is not None:
+            spd.append(c)
+    if not lvl:
+        return
+    o.p('\n== %s: TOUCH_MAJOR over %d contacts (raw, axis max 255)' % (name, len(lvl)))
+    o.metric(name + '.major_mean', lvl, '', 1, 'level (mean per contact)')
+    o.metric(name + '.major_sd', sdv, '', 2, 'sd inside a contact')
+    o.metric(name + '.major_ar1', ar, '', 2, 'lag 1 autocorrelation')
+    o.metric(name + '.major_vs_speed', spd, '', 2, 'correlation with speed')
+    if steps:
+        o.p('  frame to frame step: 0 %.0f%%, 1 %.0f%%, 2 %.0f%%, 3+ %.0f%%' % tuple(
+            100.0 * sum(1 for v in steps if lo <= v < hi) / len(steps) for lo, hi in ((0, 1), (1, 2), (2, 3), (3, 1e9))))
+    nl = min(len(l) for l in land)
+    nu = min(len(l) for l in lift)
+    o.p('  first frames after landing, median each: ' + ' '.join(f1(p50([l[i] for l in land])) for i in range(nl)))
+    o.p('  last frames before the lift, median each: ' + ' '.join(f1(p50([l[i] for l in lift])) for i in range(nu)))
+
+
+def report_presses(o, name, items):
+    o.p('\n== %s: %d press contacts' % (name, len(items)))
+    if not items:
+        return
+    taps = [i for i in items if i.dur < 0.3]
+    holds = [i for i in items if i.dur >= 0.3]
+    o.p('  taps under 0.3 s: %d, holds: %d' % (len(taps), len(holds)))
+    o.metric(name + '.tap_dur_ms', [i.dur * 1000 for i in taps], ' ms', 0, 'tap length')
+    o.metric(name + '.hold_dur_s', [i.dur for i in holds], ' s', 2, 'hold length')
+    o.metric(name + '.excursion', [i.exc for i in items], ' px', 1, 'furthest from the landing')
+    o.metric(name + '.hold_wander_sd', [math.hypot(sd([p[1] for p in i.pts]), sd([p[2] for p in i.pts])) for i in holds], ' px', 2, 'hold wander (sd)')
+    by = {}
+    for it in items:
+        by.setdefault(it.key or '?', []).append(it)
+    gaps = []
+    for k, lst in by.items():
+        lst.sort(key=lambda i: i.start)
+        gaps += [(b.start - a.end) * 1000 for a, b in zip(lst, lst[1:]) if (b.start - a.end) < 2.0]
+        if k != '?' and len(lst) >= 2:
+            o.p('  %-10s n=%d  landing spread sd x %.1f y %.1f px  dur p50 %.2f s' % (k, len(lst), sd([i.x0 for i in lst]), sd([i.y0 for i in lst]), p50([i.dur for i in lst])))
+    o.metric(name + '.inter_gap_ms', gaps, ' ms', 0, 'gap between presses of one key')
+    o.metric(name + '.first_frame_dt', [(i.pts[1][0] - i.pts[0][0]) * 1000 for i in items], ' ms', 1, 'landing to the second frame')
+
+
+def report_frames(o, name, syn, items):
+    if len(syn) < 20:
+        return
+    ev = sorted([(i.start, 1) for i in items] + [(i.end, -1) for i in items])
+    times = [e[0] for e in ev]
+    cum, c = [], 0
+    for _, d in ev:
+        c += d
+        cum.append(c)
+    solo, multi = [], []
+    for a, b in zip(syn, syn[1:]):
+        dt = (b - a) * 1000
+        if dt > 40:
+            continue
+        i = bisect.bisect_right(times, a) - 1
+        n = cum[i] if i >= 0 else 0
+        if n == 1:
+            solo.append(dt)
+        elif n >= 2:
+            multi.append(dt)
+    o.p('\n== %s: report cadence' % name)
+    o.metric(name + '.dt_solo_ms', solo, ' ms', 2, 'frame gap, one finger down')
+    o.metric(name + '.dt_multi_ms', multi, ' ms', 2, 'frame gap, two or more fingers')
+
+
+def report_combo(o, name, sticks, presses):
+    o.p('\n== %s: stick while other fingers press (%d stick, %d press contacts)' % (name, len(sticks), len(presses)))
+    if not sticks or not presses:
+        return
+    near, base = [], []
+    for s in sticks:
+        g = hold_resample(s.pts)
+        ts = [p[0] + s.start for p in g]
+        ev = [e for e in [p.start for p in presses] + [p.end for p in presses] if s.start < e < s.end]
+
+        def pos(tt):
+            i = min(len(g) - 1, max(0, bisect.bisect_left(ts, tt)))
+            return g[i][1], g[i][2]
+        for e in ev:
+            x0, y0 = pos(e - 0.1)
+            x1, y1 = pos(e + 0.1)
+            near.append(math.hypot(x1 - x0, y1 - y0))
+        step = 50
+        for i in range(0, len(g) - step, step * 2):
+            if all(abs(ts[i] - e) > 0.4 for e in ev):
+                base.append(math.hypot(g[i + step][1] - g[i][1], g[i + step][2] - g[i][2]))
+    o.metric(name + '.disp_near_events', near, ' px', 1, 'stick moved within +-100 ms of a press')
+    o.metric(name + '.disp_baseline', base, ' px', 1, 'stick moved in a quiet 200 ms')
+
+
+# ------------------------------------------------------------------ mapper csv
 def read_csv(path):
-    rows, cfg = [], {}
+    rows = []
     for line in open(path, errors='replace'):
         if line.startswith('#') or line.startswith('t,ev'):
             continue
@@ -315,30 +795,23 @@ def read_csv(path):
             rows.append((float(f[0]), f[1], int(f[2]), int(f[3]), int(f[4]), f[5]))
         except ValueError:
             continue
-        if f[1] == 'cfg':
-            for kv in f[5].split():
-                if '=' in kv:
-                    k, v = kv.split('=', 1)
-                    cfg[k] = v
-            cfg['init'] = (int(f[3]), int(f[4]))
-    return rows, cfg
+    return rows
 
 
-def mapper_report(path, out):
-    rows, cfg = read_csv(path)
-    out.append('\n== mapper side (%s)' % path)
+def mapper_report(o, path, stick_items):
+    rows = read_csv(path)
+    o.p('\n== mapper csv %s' % path)
     if not rows:
-        out.append('  empty')
-        return {}
+        o.p('  empty')
+        return
     ev = {}
     for r in rows:
         ev[r[1]] = ev.get(r[1], 0) + 1
-    out.append('  rows: ' + ', '.join('%s %d' % kv for kv in sorted(ev.items())))
-    # key flips: a direction key up followed by a direction key down inside 400 ms
+    o.p('  rows: ' + ', '.join('%s %d' % kv for kv in sorted(ev.items())))
     keys = [r for r in rows if r[1] == 'key' and r[5].split()[0] in ('KEY_A', 'KEY_D', 'KEY_W', 'KEY_S')]
     ups = [r for r in rows if r[1] == 'wheel_up']
     downs = [r for r in rows if r[1] == 'wheel_down']
-    flips, lifted = 0, 0
+    flips = lifted = 0
     for i, k in enumerate(keys):
         if k[5].split()[1] != 'up':
             continue
@@ -347,160 +820,157 @@ def mapper_report(path, out):
             flips += 1
             if any(k[0] <= u[0] <= nxt[0] + 0.05 for u in ups):
                 lifted += 1
-    out.append('  direction flips (key up then another key down within 400 ms): %d, wheel touch lifted during the flip: %d' % (flips, lifted))
+    o.p('  direction flips (a key up then another down within 400 ms): %d, wheel lifted in the flip: %d' % (flips, lifted))
     gs = [float(r[5].split('=')[1]) for r in rows if r[1] == 'grace_start']
     gc = sum(1 for r in rows if r[1] == 'grace_cancel')
     if gs:
-        out.append('  release grace: started %d, cancelled by a key %d, ran out %d, sampled ms %s' % (len(gs), gc, len(gs) - gc, fmt(gs, ' ms', 0)))
-    out.append('  wheel touches down %d, up %d' % (len(downs), len(ups)))
-    # speed: first sent position after a key down until 98.5 percent of the target distance
-    init = cfg.get('init')
-    res = {'flips': flips, 'lifted_in_flip': lifted}
-    if init:
-        t98 = []
-        i = 0
-        while i < len(rows):
-            r = rows[i]
-            if r[1] == 'wheel_move' and 't=' in r[5]:
-                tx, ty = [int(v) for v in r[5].split()[0][2:].split(':')]
-                full = math.hypot(tx - init[0], ty - init[1])
-                if full > 60:
-                    t0 = r[0]
-                    j = i
-                    while j < len(rows) and rows[j][1] == 'wheel_move' and rows[j][0] - t0 < 1.5:
-                        if math.hypot(rows[j][3] - init[0], rows[j][4] - init[1]) >= 0.985 * full:
-                            t98.append((rows[j][0] - t0) * 1000)
-                            break
-                        j += 1
-                    while i < len(rows) and rows[i][1] == 'wheel_move' and rows[i][0] - t0 < 1.5:
-                        i += 1
-                    continue
-            i += 1
-        if t98:
-            out.append('  speed, sent position to 98.5 percent of the target (from the first move after rest): ' + fmt(t98, ' ms', 0))
-            res['t98_ms'] = t98
-    return res
+        o.p('  release grace: started %d, cancelled by a key %d, ran out %d, sampled %s' % (len(gs), gc, len(gs) - gc, fmt(gs, ' ms', 0)))
+    o.p('  wheel touches down %d, up %d' % (len(downs), len(ups)))
+    starts = sorted(i.start for i in stick_items)
+    ends = sorted(i.end for i in stick_items)
+
+    def nearest(lst, t):
+        if not lst:
+            return None
+        k = bisect.bisect_left(lst, t)
+        c = [lst[j] for j in (k - 1, k) if 0 <= j < len(lst)]
+        return min(c, key=lambda v: abs(v - t))
+    dl, ul = [], []
+    for r in downs:
+        n = nearest(starts, r[0])
+        if n is not None and abs(n - r[0]) < 0.2:
+            dl.append((n - r[0]) * 1000)
+    for r in ups:
+        n = nearest(ends, r[0])
+        if n is not None and abs(n - r[0]) < 0.2:
+            ul.append((n - r[0]) * 1000)
+    o.metric('mapper.down_to_panel_ms', dl, ' ms', 1, 'wheel_down row to the panel landing')
+    o.metric('mapper.up_to_panel_ms', ul, ' ms', 1, 'wheel_up row to the panel lift')
+    if not dl and downs:
+        o.p('  no csv row lines up with a panel contact within 200 ms: the clocks may not match')
+    lat_land, lat_move = [], []
+    dirkeys = [r for r in keys if r[5].split()[1] == 'down']
+    for k in dirkeys:
+        tk = k[0]
+        cur = next((i for i in stick_items if i.start <= tk <= i.end), None)
+        if cur:
+            g = hold_resample(cur.pts, 0.004)
+            i = min(len(g) - 1, int((tk - cur.start) / 0.004))
+            j = next((j for j in range(i, len(g)) if math.hypot(g[j][1] - g[i][1], g[j][2] - g[i][2]) > 3), None)
+            if j is not None and (j - i) * 0.004 < 0.4:
+                lat_move.append((j - i) * 4.0)
+        else:
+            nxt = next((i for i in stick_items if tk <= i.start <= tk + 0.4), None)
+            if nxt:
+                lat_land.append((nxt.start - tk) * 1000)
+                g = hold_resample(nxt.pts, 0.004)
+                j = next((j for j in range(len(g)) if math.hypot(g[j][1] - g[0][1], g[j][2] - g[0][2]) > 3), None)
+                if j is not None:
+                    lat_move.append((nxt.start - tk) * 1000 + j * 4.0)
+    o.metric('mapper.key_to_landing_ms', lat_land, ' ms', 0, 'direction key down to a new landing')
+    o.metric('mapper.key_to_motion_ms', lat_move, ' ms', 0, 'direction key down to 3 px of motion')
+    mvt = [r[0] for r in rows if r[1] == 'wheel_move']
+    li = []
+    for k in dirkeys:
+        j = bisect.bisect_left(mvt, k[0])
+        if j < len(mvt) and mvt[j] - k[0] < 0.4:
+            li.append((mvt[j] - k[0]) * 1000)
+    o.metric('mapper.key_to_first_send_ms', li, ' ms', 1, 'direction key down to the first wheel_move')
+    if len(mvt) > 50:
+        o.metric('mapper.send_dt_ms', [(b - a) * 1000 for a, b in zip(mvt, mvt[1:]) if b - a < 0.05], ' ms', 2, 'gap between wheel_move rows')
 
 
-# ---------------------------------------------------------------- report
+# ------------------------------------------------------------------ main
+def analyse(path, mapper_csv=None, rotation=None):
+    hdr, axes, phases = read_capture(path)
+    panel = Panel(hdr, rotation)
+    cfg = stick_cfg(hdr)
+    keys = key_positions(hdr)
+    o = Out()
+    o.p('capture %s  mode=%s  proto=%s  panel=%s  display=%s  rotation(header)=%s' % (path, hdr.get('mode', '?'), hdr.get('proto', '1'), hdr.get('name', '?'), hdr.get('display', '?'), hdr.get('rotation', '?')))
+    for k in ('model', 'android', 'refresh', 'mapper_md5', 'date'):
+        if k in hdr:
+            o.p('  %s: %s' % (k, hdr[k]))
+    if cfg:
+        o.p('stick centre (%.0f, %.0f) px  RANGE %.0f px  SHIFT_RANGE %s px (from the layout)' % (cfg[0], cfg[1], cfg[2], '%.0f' % cfg[3] if cfg[3] else 'off'))
+    else:
+        o.p('no stick config in the header: the stick is taken as any contact that lands in the lower left')
+    o.p('mapped buttons in the header: %d' % len(keys))
+    if axes:
+        o.p('panel axes: ' + ' | '.join(a.strip() for a in axes if 'ABS_MT' in a)[:500])
+    per_phase, allc = [], []
+    for ph in phases:
+        cs, syn = parse_contacts(ph['lines'])
+        per_phase.append((ph['name'], cs, syn))
+        allc += cs
+    if rotation is None:
+        panel.rot = pick_rotation(panel, allc, cfg)
+    o.p('rotation used: %d, contacts: %d over %d phase(s)' % (panel.rot, len(allc), len(phases)))
+
+    all_items, ph_items = [], {}
+    for name, cs, syn in per_phase:
+        its = [Item(c, to_px(panel, c), name) for c in cs]
+        classify(its, cfg, keys, hdr)
+        tt = [c['start'] for c in cs] + [c['end'] for c in cs] + syn
+        ph_items[name] = (its, syn, (max(tt) - min(tt)) if tt else 0)
+        all_items += its
+    sticks = [i for i in all_items if i.kind == 'stick']
+    o.p('stick contacts %d, press contacts %d, other %d' % (len(sticks), sum(1 for i in all_items if i.kind == 'press'), sum(1 for i in all_items if i.kind == 'other')))
+
+    all_rows = []
+    for name, (its, syn, plen) in ph_items.items():
+        st_items = [i for i in its if i.kind == 'stick']
+        pr_items = [i for i in its if i.kind == 'press']
+        if name.startswith('rest'):
+            o.p('\n== %s: %d contacts, %d SYN frames (a quiet panel reports nothing)' % (name, len(its), len(syn)))
+            continue
+        rows = [stick_metrics(i.pts) for i in st_items if len(i.pts) >= 3 and i.dur >= 0.05]
+        all_rows += rows
+        if 'strafe' in name:
+            report_strafe(o, name, st_items)
+            lift_landing(o, name + '.touches', st_items)
+        elif 'revers' in name:
+            report_reverse(o, name, st_items)
+        elif 'circle' in name:
+            report_circles(o, name, st_items)
+        elif not any(k in name for k in PRESS_PHASES) and 'combo' not in name:
+            report_pushes(o, name, rows)
+            lift_landing(o, name, st_items)
+            if 'free' in name:
+                report_free(o, name, st_items, plen)
+        if 'combo' in name:
+            report_combo(o, name, st_items, pr_items)
+        if pr_items:
+            report_presses(o, name + '.btn', pr_items)
+            major_stats(o, name + '.btn', pr_items)
+        if st_items or pr_items:
+            report_frames(o, name, syn, [i for i in its if i.kind in ('stick', 'press')])
+    if sticks:
+        major_stats(o, 'stick', sticks)
+        report_pushes(o, 'all_stick', all_rows)
+    if mapper_csv:
+        mapper_report(o, mapper_csv, sticks)
+    return o, hdr
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('capture')
     ap.add_argument('--mapper-csv')
-    ap.add_argument('--json')
-    ap.add_argument('--rotation', type=int, help='force the display rotation 0..3 (the capture header or the stick position normally decide)')
+    ap.add_argument('--compare', help='another capture (the real one) printed next to this one')
+    ap.add_argument('--calib', help='write every number as json')
+    ap.add_argument('--rotation', type=int)
     a = ap.parse_args()
-
-    hdr, phases = read_capture(a.capture)
-    panel = Panel(hdr, a.rotation)
-    cfg = stick_cfg(hdr)
-    out = []
-    out.append('capture %s  mode=%s  panel=%s  display=%s  rotation(header)=%s' % (a.capture, hdr.get('mode', '?'), hdr.get('name', '?'), hdr.get('display', '?'), hdr.get('rotation', '?')))
-    if cfg:
-        out.append('stick centre (%.0f, %.0f) px  RANGE %.0f px  SHIFT_RANGE %s px (from the layout)' % (cfg[0], cfg[1], cfg[2], '%.0f' % cfg[3] if cfg[3] else 'off'))
-    else:
-        out.append('no stick config in the header: the stick is taken as any contact that lands in the lower left')
-
-    allc = []
-    for ph in phases:
-        for c in parse_contacts(ph['lines']):
-            c['phase'] = ph['name']
-            allc.append(c)
-    if a.rotation is None:
-        panel.rot = pick_rotation(panel, allc, cfg, hdr)
-    out.append('rotation used: %d, contacts: %d over %d phase(s)' % (panel.rot, len(allc), len(phases)))
-    pcs = [(c, to_px(panel, c)) for c in allc]
-    stick, press = classify(pcs, cfg, panel)
-    out.append('stick contacts: %d, long presses (>= 0.35 s, off the stick): %d' % (len(stick), len(press)))
-    js = {'stick': [], 'press': []}
-
-    # ---- stick
-    S = [dict(analyse_stick(c, p, cfg), phase=c['phase'], start=c['start'], end=c['end']) for c, p in stick]
-    js['stick'] = S
-    out.append('\n== joystick contacts')
-    if S:
-        out.append('  duration              ' + fmt([s['dur'] for s in S], ' s', 2))
-        out.append('  landing offset from the configured centre (px): ' + (fmt([math.hypot(s['land_dx'], s['land_dy']) for s in S if s['land_dx'] is not None], ' px', 1) if cfg else 'n/a'))
-        out.append('  furthest reach        ' + fmt([s['rmax'] for s in S], ' px', 0))
-        out.append('  hold radius           ' + fmt([s['rhold'] for s in S if s['dur'] >= 0.6], ' px', 0))
-        out.append('  hold time at that radius ' + fmt([s['hold_ms'] for s in S], ' ms', 0))
-        out.append('  peak speed (40 ms)    ' + fmt([s['peak_speed'] for s in S], ' px/s', 0))
-        for k, label in (('t50', 'to 50% of the hold radius'), ('t90', 'to 90%'), ('t98', 'to 98%')):
-            v = [s[k] for s in S if k in s]
-            if v:
-                out.append('  speed %-26s %s' % (label, fmt(v, ' ms', 0)))
-        v = [s['hold_across_sd'] for s in S if 'hold_across_sd' in s]
-        if v:
-            out.append('  hold wander sideways sd ' + fmt(v, ' px', 2))
-            out.append('  hold wander sideways peak to peak ' + fmt([s['hold_across_pp'] for s in S if 'hold_across_pp' in s], ' px', 1))
-            out.append('  hold wander along the aim sd ' + fmt([s['hold_along_sd'] for s in S if 'hold_along_sd' in s], ' px', 2))
-        v = [s['drift_pxs'] for s in S if 'drift_pxs' in s]
-        if v:
-            out.append('  radius drift over the last second ' + fmt([abs(x) for x in v], ' px/s', 2) + '  (signed p50 %.2f)' % pct(v, .5))
-        out.append('  lift: radius at the last frame, share of the furthest reach ' + fmt([s['lift_frac'] * 100 for s in S], ' %', 0))
-        out.append('  lift: idle time before the lift ' + fmt([s['idle_before_lift'] for s in S], ' ms', 0))
-        rv = [s['reversals'] for s in S if 'reversals' in s]
-        if rv:
-            out.append('  direction reversals inside one contact (no lift): total %d over %d contacts, per contact p50 %d max %d' % (sum(rv), len(rv), pct(rv, .5), max(rv)))
-            sw = [x for s in S for x in s.get('sweeps_ms', [])]
-            if sw:
-                out.append('  reversal sweep time across the centre ' + fmt(sw, ' ms', 0))
-        # gaps between stick contacts
-        order = sorted(S, key=lambda s: s['start'])
-        gaps = [(order[i + 1]['start'] - order[i]['end']) * 1000 for i in range(len(order) - 1) if order[i]['phase'] == order[i + 1]['phase']]
-        if gaps:
-            short = [g for g in gaps if g < 400]
-            out.append('  gap between one stick contact ending and the next starting ' + fmt(gaps, ' ms', 0))
-            out.append('  gaps under 400 ms (a lift between two directions): %d of %d' % (len(short), len(gaps)))
-        # by phase
-        for ph in phases:
-            sp = [s for s in S if s['phase'] == ph['name']]
-            if sp:
-                out.append('  phase %-10s contacts %d, lifts under 400 ms: %d, reversals without a lift: %d' % (
-                    ph['name'], len(sp),
-                    sum(1 for i in range(len(sp) - 1) if (sp[i + 1]['start'] - sp[i]['end']) * 1000 < 400),
-                    sum(s.get('reversals', 0) for s in sp)))
-        # sprint vs walk by hold radius
-        if cfg:
-            walk = [s for s in S if s['dur'] >= 0.6 and abs(s['rhold'] - cfg[2]) < 0.3 * cfg[2]]
-            run = [s for s in S if cfg[3] and s['dur'] >= 0.6 and abs(s['rhold'] - cfg[3]) < 0.3 * cfg[3]]
-            for label, grp in (('near RANGE (%.0f px)' % cfg[2], walk), ('near SHIFT_RANGE (%s px)' % ('%.0f' % cfg[3] if cfg[3] else 'off'), run)):
-                if grp:
-                    out.append('  holds %s: n=%d, sideways sd %s, to 98%% %s' % (
-                        label, len(grp), fmt([g['hold_across_sd'] for g in grp if 'hold_across_sd' in g], ' px', 2),
-                        fmt([g['t98'] for g in grp if 't98' in g], ' ms', 0)))
-    else:
-        out.append('  none found (is the stick in the layout where you used it?)')
-
-    # ---- long presses
-    P = [dict(analyse_press(c, p), phase=c['phase']) for c, p in press]
-    js['press'] = P
-    out.append('\n== long presses')
-    if P:
-        out.append('  duration              ' + fmt([x['dur'] for x in P], ' s', 2))
-        out.append('  wander sd during the hold ' + fmt([x['sd'] for x in P], ' px', 2))
-        out.append('  furthest from the landing ' + fmt([x['excursion'] for x in P], ' px', 1))
-        out.append('  TOUCH_MAJOR level mean   ' + fmt([x['major_mean'] for x in P], '', 1))
-        out.append('  TOUCH_MAJOR sd in a hold ' + fmt([x['major_sd'] for x in P], '', 2))
-        out.append('  TOUCH_MAJOR peak         ' + fmt([x['major_max'] for x in P], '', 0))
-        out.append('  share of +-1 steps       ' + fmt([x['step1'] * 100 for x in P], ' %', 0))
-    else:
-        out.append('  none found')
-
-    # ---- stick TOUCH_MAJOR
-    mj = []
-    for c, p in stick:
-        mj += [q[3] for q in p if q[3] > 0]
-    if mj:
-        out.append('\n== joystick TOUCH_MAJOR (raw): ' + fmt(mj, '', 1))
-
-    if a.mapper_csv:
-        js['mapper'] = mapper_report(a.mapper_csv, out)
-    text = '\n'.join(out)
-    print(text)
-    if a.json:
-        json.dump(js, open(a.json, 'w'), indent=1, default=float)
-        print('\njson written to', a.json)
+    o, hdr = analyse(a.capture, a.mapper_csv, a.rotation)
+    print('\n'.join(o.lines))
+    if a.compare:
+        o2, _ = analyse(a.compare, None, a.rotation)
+        print('\n== side by side (p50)        this | other')
+        for k in sorted(set(o.M) & set(o2.M)):
+            print('  %-42s %10.2f | %10.2f' % (k, o.M[k], o2.M[k]))
+    if a.calib:
+        json.dump({'header': hdr, 'metrics': o.J, 'p50': o.M}, open(a.calib, 'w'), indent=1, default=float)
+        print('\njson written to', a.calib)
 
 
 if __name__ == '__main__':

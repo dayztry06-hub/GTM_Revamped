@@ -64,12 +64,14 @@
                 "DRAG": 1.0
             },
             "WHEEL_MOTION": {
-                "SETTLE_MS": 180,
-                "RETURN_MS": 110,
+                "SETTLE_MS": 30,
+                "RISE_TAU_MS": 72,
+                "RELEASE": "stay",
+                "RETURN_MS": 30,
                 "RELEASE_GRACE_MS": {"min": 90, "mean": 170, "max": 400, "sd": 55}
             },
             "FORENSIC": true,
-            "FORENSIC_MAX_MB": 40,
+            "FORENSIC_MAX_MB": 80,
             "SEED": 0
         },
         "KEY_MAPS": {

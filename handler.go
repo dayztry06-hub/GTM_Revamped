@@ -783,16 +783,17 @@ func (self *TouchHandler) get_wasd_now_target() (int32, int32, int32, int32) { /
 }
 
 // wheel_send sends one wheel position and logs it for the forensics.
-func (self *TouchHandler) wheel_send(px, py, tx, ty, rx, ry int32) {
+func (self *TouchHandler) wheel_send(px, py, tx, ty, rx, ry int32, extra string) {
 	self.handel_wheel_action(Wheel_action_move, px, py)
 	if hz_fx.enabled() {
-		hz_fx.note("wheel_move", self.wheel_id, px, py, fmt.Sprintf("t=%d:%d r=%d:%d sh=%d", tx, ty, rx, ry, b2i(self.wasd_up_down_statues[4])))
+		hz_fx.note("wheel_move", self.wheel_id, px, py, fmt.Sprintf("t=%d:%d r=%d:%d sh=%d %s", tx, ty, rx, ry, b2i(self.wasd_up_down_statues[4]), extra))
 	}
 }
 
 func (self *TouchHandler) loop_handel_wasd_wheel() { //loop that handles the wasd mapped wheel and controls its release
 	var walker wheel_walker
 	var grace wheel_grace
+	var hold_tx, hold_ty int32 // last held direction target, where a thumb that stopped pushing stays
 	for {
 		select {
 		case <-global_close_signal:
@@ -803,7 +804,8 @@ func (self *TouchHandler) loop_handel_wasd_wheel() { //loop that handles the was
 			var wm *hz_wheel_motion
 			if rt := self.hz.Load(); rt != nil {
 				wm = &rt.wm
-				if grace.on {
+				walker.set_tau(wm.tau)
+				if grace.on && wm.glide {
 					walker.spring.k, walker.spring.c = wm.rk, wm.rc // no key held: the thumb returns to the centre quickly
 				} else {
 					walker.spring.k, walker.spring.c = wm.k, wm.c
@@ -818,25 +820,34 @@ func (self *TouchHandler) loop_handel_wasd_wheel() { //loop that handles the was
 				hz_fx.note("grace_cancel", self.wheel_id, 0, 0, fmt.Sprintf("after_ms=%d", time.Since(grace.since).Milliseconds()))
 			}
 			if gate.state == gate_glide {
-				// The thumb is still down. It glides back to the centre and only lifts when no
-				// direction key came back within the grace, so S up then D down (a strafe flip)
-				// keeps one finger down instead of lifting it between every direction.
+				// The thumb is still down and only lifts when no direction key came back within
+				// the grace, so S up then D down (a strafe flip) keeps one finger down instead
+				// of lifting it between every direction. A real thumb stays where it was until
+				// it lifts or pushes the next direction; RELEASE "glide" returns to the centre.
 				self.wasd_wheel_released = false
 				var px, py int32
 				var send bool
+				gtx, gty := hold_tx, hold_ty
+				mode := "g=stay "
+				if wm != nil && wm.glide {
+					gtx, gty = self.wheel_init_x, self.wheel_init_y
+					mode = "g=glide "
+				}
 				self.wheel_pos_last_x, self.wheel_pos_last_y, px, py, send = walker.tick(
 					self.wheel_pos_last_x, self.wheel_pos_last_y, self.wheel_init_x, self.wheel_init_y,
-					self.wheel_init_x, self.wheel_init_y, chain, wscale)
+					gtx, gty, chain, wscale)
 				if send {
-					self.wheel_send(px, py, self.wheel_init_x, self.wheel_init_y, self.wheel_pos_last_x, self.wheel_pos_last_y)
+					self.wheel_send(px, py, gtx, gty, self.wheel_pos_last_x, self.wheel_pos_last_y, mode+walker.dbg())
 				}
 			} else if gate.state == gate_lift {
 				self.wasd_wheel_released = true //if the wasd target equals the wasd wheel start position the wheel counts as released
 				walker.reset()
 				self.wheel_pos_last_x = self.wheel_init_x + rand_offset()
 				self.wheel_pos_last_y = self.wheel_init_y + rand_offset()
+				hold_tx, hold_ty = self.wheel_init_x, self.wheel_init_y
 			} else {
 				self.wasd_wheel_released = false
+				hold_tx, hold_ty = wasd_wheel_target_x, wasd_wheel_target_y
 				if self.pm == nil {
 					// every 4 ms tick: ramp towards the target, then the thumb chain. The spring
 					// has to be integrated on every tick, not only while the target changes,
@@ -847,7 +858,7 @@ func (self *TouchHandler) loop_handel_wasd_wheel() { //loop that handles the was
 						self.wheel_pos_last_x, self.wheel_pos_last_y, self.wheel_init_x, self.wheel_init_y,
 						wasd_wheel_target_x, wasd_wheel_target_y, chain, wscale)
 					if send {
-						self.wheel_send(px, py, wasd_wheel_target_x, wasd_wheel_target_y, self.wheel_pos_last_x, self.wheel_pos_last_y)
+						self.wheel_send(px, py, wasd_wheel_target_x, wasd_wheel_target_y, self.wheel_pos_last_x, self.wheel_pos_last_y, "g=hold "+walker.dbg())
 					}
 				} else {
 					shift_down := int32(0)

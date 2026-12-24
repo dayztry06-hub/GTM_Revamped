@@ -67,6 +67,11 @@ type hz_params struct {
 	// GraceMax 0 turns the grace off.
 	WheelSettleMs, WheelReturnMs           float64
 	GraceMin, GraceMean, GraceMax, GraceSd float64
+	// WheelRiseTauMs is the first order lag of the stick (0 = off, the spring alone);
+	// ReleaseGlide: during the grace the thumb returns to the centre (true) or stays at
+	// the held position until it lifts or the next direction starts (false, like a real thumb).
+	WheelRiseTauMs float64
+	ReleaseGlide   bool
 }
 
 // hz_competitive_classes are the drift budgets: slow, mean-reverting, hard
@@ -112,7 +117,7 @@ func hz_default_params() hz_params {
 		FloorMs: 150, FloorDelayMin: 50, FloorDelayMax: 150,
 		ClockEpsMs: 2, ClockDitherMin: 2, ClockDitherMax: 6,
 		GapMin: 50, GapP50: 183, GapP95: 1651,
-		WheelSettleMs: wheel_settle_ms, WheelReturnMs: wheel_return_ms,
+		WheelSettleMs: wheel_settle_ms, WheelReturnMs: wheel_return_ms, WheelRiseTauMs: wheel_rise_tau_ms,
 		GraceMin: 90, GraceMean: 170, GraceMax: 400, GraceSd: 55,
 	}
 }

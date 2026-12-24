@@ -112,6 +112,8 @@ func TestHzGraceOffLiftsAtOnce(t *testing.T) {
 // Speed: the held direction reaches 98.5% at the configured settle time without
 // overshoot, and the return to the centre is faster still.
 func TestHzWheelSettleSpeed(t *testing.T) {
+	// the spring alone, with the pair that was the default before the rise lag (180 ms)
+	const legacy_settle, legacy_return = 180.0, 110.0
 	step := func(k, c float64, rng float64) (t98, over float64) {
 		var s thumb_spring
 		s.k, s.c = k, c
@@ -126,22 +128,47 @@ func TestHzWheelSettleSpeed(t *testing.T) {
 		}
 		return
 	}
-	k, c := wheel_spring_for(wheel_settle_ms)
+	k, c := wheel_spring_for(legacy_settle)
 	for _, rng := range []float64{128, 282} {
 		t98, over := step(k, c, rng)
-		t.Logf("range %.0f: 98.5%% at %.3f s, overshoot %.2f px", rng, t98, over)
-		if math.Abs(t98-wheel_settle_ms/1000) > 0.03 {
-			t.Errorf("range %.0f settles at %.3f s, want %.3f", rng, t98, wheel_settle_ms/1000)
+		t.Logf("spring alone, range %.0f: 98.5%% at %.3f s, overshoot %.2f px", rng, t98, over)
+		if math.Abs(t98-legacy_settle/1000) > 0.03 {
+			t.Errorf("range %.0f settles at %.3f s, want %.3f", rng, t98, legacy_settle/1000)
 		}
 		if over > 1.0 {
 			t.Errorf("overshoot %.2f px", over)
 		}
 	}
-	rk, rc := wheel_spring_for(wheel_return_ms)
+	rk, rc := wheel_spring_for(legacy_return)
 	t98, _ := step(rk, rc, 282)
-	t.Logf("return pair: 98.5%% at %.3f s", t98)
-	if t98 >= wheel_settle_ms/1000 {
-		t.Errorf("the return is not faster than the held direction")
+	if t98 >= legacy_settle/1000 {
+		t.Errorf("the return pair is not faster than the held direction")
+	}
+	// with the rise lag in front: no overshoot, 98% inside half a second
+	for _, rng := range []int32{128, 282} {
+		var w wheel_walker
+		w.spring.k, w.spring.c = wheel_spring_for(wheel_settle_ms)
+		w.set_tau(wheel_rise_tau_ms)
+		cx, cy := int32(300), int32(800)
+		lx, ly := cx, cy
+		var t98, over float64
+		t98 = -1
+		for i := 0; i < 250; i++ {
+			var py int32
+			lx, ly, _, py, _ = w.tick(lx, ly, cx, cy, cx, cy-rng, true, 0)
+			d := float64(cy - py)
+			if t98 < 0 && d >= 0.98*float64(rng) {
+				t98 = float64(i+1) * 4 / 1000
+			}
+			over = math.Max(over, d-float64(rng))
+		}
+		t.Logf("lag + spring, range %d: 98%% at %.3f s, overshoot %.2f px", rng, t98, over)
+		if t98 < 0.25 || t98 > 0.5 {
+			t.Errorf("range %d: 98%% at %.3f s", rng, t98)
+		}
+		if over > 1.5 {
+			t.Errorf("range %d: overshoot %.2f px", rng, over)
+		}
 	}
 }
 
@@ -156,6 +183,7 @@ func TestHzSprintEndpointDrift(t *testing.T) {
 	}{{128, 0.3, 1.5}, {282, 0.3, 1.5}, {128, 1, 3.8}, {282, 1, 3.8}} {
 		var w wheel_walker
 		w.spring.k, w.spring.c = wheel_spring_for(wheel_settle_ms)
+		w.set_tau(wheel_rise_tau_ms)
 		lx, ly := cx, cy
 		var lat, rad []float64
 		for i := 0; i < 30*250; i++ {
@@ -186,6 +214,7 @@ func TestHzGlideToCentre(t *testing.T) {
 	const cx, cy = int32(300), int32(800)
 	var w wheel_walker
 	w.spring.k, w.spring.c = wheel_spring_for(wheel_settle_ms)
+	w.set_tau(wheel_rise_tau_ms)
 	lx, ly := cx, cy
 	var py int32
 	for i := 0; i < 500; i++ { // sprint W held for 2 s
@@ -203,7 +232,7 @@ func TestHzGlideToCentre(t *testing.T) {
 		}
 	}
 	t.Logf("back under 15%% tilt after %d ms, final offset %d px, ticks past the centre %d", below15, cy-py, past)
-	if below15 == 0 || below15 > 120 {
+	if below15 == 0 || below15 > 260 {
 		t.Errorf("under 15%% tilt after %d ms", below15)
 	}
 	if past > 0 {
@@ -213,10 +242,10 @@ func TestHzGlideToCentre(t *testing.T) {
 
 func TestHzWheelMotionConfig(t *testing.T) {
 	p, _, err := hz_build_params("competitive", nil, map[string]any{"WHEEL_MOTION": map[string]any{
-		"SETTLE_MS": 150.0, "RETURN_MS": 90.0,
+		"SETTLE_MS": 150.0, "RETURN_MS": 90.0, "RISE_TAU_MS": 120.0, "RELEASE": "glide",
 		"RELEASE_GRACE_MS": map[string]any{"min": 60.0, "mean": 120.0, "max": 300.0, "sd": 40.0},
 	}})
-	if err != nil || p.WheelSettleMs != 150 || p.WheelReturnMs != 90 || p.GraceMin != 60 || p.GraceMean != 120 || p.GraceMax != 300 || p.GraceSd != 40 {
+	if err != nil || p.WheelSettleMs != 150 || p.WheelReturnMs != 90 || p.WheelRiseTauMs != 120 || !p.ReleaseGlide || p.GraceMin != 60 || p.GraceMean != 120 || p.GraceMax != 300 || p.GraceSd != 40 {
 		t.Fatalf("config not applied: %v %+v", err, p)
 	}
 	if p, _, err = hz_build_params("competitive", nil, map[string]any{"WHEEL_MOTION": map[string]any{
@@ -226,6 +255,8 @@ func TestHzWheelMotionConfig(t *testing.T) {
 	}
 	for _, bad := range []map[string]any{
 		{"SETTLE_MS": 5.0},
+		{"RISE_TAU_MS": 5.0},
+		{"RISE_TAU_MS": 5000.0},
 		{"RETURN_MS": 5000.0},
 		{"RELEASE_GRACE_MS": map[string]any{"min": 300.0, "mean": 200.0, "max": 100.0, "sd": 10.0}},
 		{"RELEASE_GRACE_MS": map[string]any{"min": 50.0, "mean": 100.0, "max": 200.0, "sd": 0.0}},
@@ -368,6 +399,8 @@ func TestHzDumpWheelCapture(t *testing.T) {
 		}
 		var g wheel_grace
 		var w wheel_walker
+		w.set_tau(m.tau)
+		hold_x, hold_y := cx, cy
 		t0 := time.Unix(1000, 0)
 		down := false
 		lx, ly := cx, cy
@@ -400,9 +433,13 @@ func TestHzDumpWheelCapture(t *testing.T) {
 			default:
 				if res.state == gate_hold {
 					w.spring.k, w.spring.c = m.k, m.c
-				} else {
+					hold_x, hold_y = tx, ty
+				} else if m.glide {
 					w.spring.k, w.spring.c = m.rk, m.rc
 					tx, ty = cx, cy
+				} else {
+					w.spring.k, w.spring.c = m.k, m.c
+					tx, ty = hold_x, hold_y
 				}
 				if !down {
 					tid++
@@ -432,4 +469,54 @@ func TestHzDumpWheelCapture(t *testing.T) {
 	if err := os.WriteFile(out, []byte(b.String()), 0o644); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// The measured rise of a real thumb pushing the stick to the sprint ring (median of 8
+// pushes, share of the hold radius after the first 3 px of motion), from
+// tools/analyze_touch_forensic.py on a getevent capture of the user's thumb.
+var real_rise = map[int]float64{20: 0.21, 40: 0.42, 60: 0.55, 80: 0.64, 100: 0.73, 150: 0.83, 200: 0.89, 300: 0.96, 400: 0.98, 600: 1.0}
+
+func TestHzRiseMatchesRealThumb(t *testing.T) {
+	const cx, cy, rng = int32(300), int32(800), int32(307)
+	k, c := wheel_spring_for(wheel_settle_ms)
+	got := map[int][]float64{}
+	for trial := 0; trial < 40; trial++ {
+		var w wheel_walker
+		w.spring.k, w.spring.c = k, c
+		w.set_tau(wheel_rise_tau_ms)
+		lx, ly := cx, cy
+		var series []float64
+		for i := 0; i < 200; i++ {
+			var py int32
+			lx, ly, _, py, _ = w.tick(lx, ly, cx, cy, cx, cy-rng, true, 0.3)
+			series = append(series, float64(cy-py)/float64(rng))
+		}
+		i0 := -1
+		for i, v := range series {
+			if v*float64(rng) > 3 {
+				i0 = i
+				break
+			}
+		}
+		if i0 < 0 {
+			t.Fatal("never moved")
+		}
+		for ms := range real_rise {
+			j := i0 + ms/4
+			if j < len(series) {
+				got[ms] = append(got[ms], series[j])
+			}
+		}
+	}
+	worst := 0.0
+	for _, ms := range []int{20, 40, 60, 80, 100, 150, 200, 300, 400, 600} {
+		g := hz_pct(got[ms], 0.5)
+		d := math.Abs(g - real_rise[ms])
+		worst = math.Max(worst, d)
+		t.Logf("%3d ms  mapper %.2f  real %.2f", ms, g, real_rise[ms])
+		if d > 0.07 {
+			t.Errorf("%d ms: mapper %.2f, real %.2f", ms, g, real_rise[ms])
+		}
+	}
+	t.Logf("worst gap %.3f", worst)
 }

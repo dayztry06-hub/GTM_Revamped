@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"math"
 	"math/rand"
 )
@@ -132,8 +133,9 @@ const wheel_step_val = int32(60)
 // distance after ms" into that pair (4 ms ticks). Commit 6 used 400 ms, which
 // felt slow; the defaults are UNCALIBRATED until a joystick capture is analysed.
 const (
-	wheel_settle_ms = 180.0 // held direction: time to 98.5% of the distance
-	wheel_return_ms = 110.0 // no key held (release grace): time back to the centre
+	wheel_settle_ms   = 30.0 // finger inertia after the rise lag: time to 98.5% of a step
+	wheel_return_ms   = 30.0 // same, while the release grace returns to the centre
+	wheel_rise_tau_ms = 72.0 // first order rise of the stick: fitted to real sprint pushes (see tools)
 )
 
 func wheel_spring_for(ms float64) (k, c float64) {
@@ -166,11 +168,40 @@ type wheel_walker struct {
 	spring thumb_spring
 	px, py int32
 	have   bool
+	// last tick, for the forensic log: the target after the shape, the drift offset
+	st_x, st_y, dr_x, dr_y int32
+	// first order rise stage in front of the spring: a real thumb leaves at once and
+	// closes the distance with a long tail (about 80 ms time constant), not like a
+	// spring that starts slowly
+	alpha  float64
+	tau    float64
+	lx, ly float64
+	lseed  bool
+}
+
+// set_tau sets the rise time constant in ms, 0 turns the stage off.
+func (w *wheel_walker) set_tau(ms float64) {
+	if ms == w.tau {
+		return
+	}
+	w.tau = ms
+	if ms <= 0 {
+		w.alpha = 0
+		return
+	}
+	w.alpha = 1 - math.Exp(-4.0/ms)
+}
+
+// dbg is the stage by stage state of the last tick for the forensic log:
+// shape target, drift offset, spring velocity.
+func (w *wheel_walker) dbg() string {
+	return fmt.Sprintf("st=%d:%d dr=%d:%d v=%.2f:%.2f", w.st_x, w.st_y, w.dr_x, w.dr_y, w.spring.vx, w.spring.vy)
 }
 
 func (w *wheel_walker) reset() {
 	w.spring.reset()
 	w.have = false
+	w.lseed = false
 }
 
 // tick advances one tick. last is the ramp position (the caller keeps it), the
@@ -180,6 +211,7 @@ func (w *wheel_walker) tick(last_x, last_y, init_x, init_y, target_x, target_y i
 	if chain {
 		target_x, target_y = w.shape.apply(init_x, init_y, target_x, target_y, scale)
 	}
+	w.st_x, w.st_y = target_x, target_y
 	nx, ny = update_wheel_xy(last_x, last_y, target_x, target_y)
 	if !chain {
 		send = !w.have || nx != w.px || ny != w.py
@@ -187,8 +219,18 @@ func (w *wheel_walker) tick(last_x, last_y, init_x, init_y, target_x, target_y i
 		return nx, ny, nx, ny, send
 	}
 	dx, dy := w.drift.step(scale)
+	w.dr_x, w.dr_y = dx, dy
 	w.spring.seed(last_x, last_y)
-	px, py = w.spring.follow(nx+dx, ny+dy, scale)
+	tx, ty := nx+dx, ny+dy
+	if w.alpha > 0 {
+		if !w.lseed {
+			w.lx, w.ly, w.lseed = float64(last_x), float64(last_y), true
+		}
+		w.lx += (float64(tx) - w.lx) * w.alpha
+		w.ly += (float64(ty) - w.ly) * w.alpha
+		tx, ty = int32(math.Round(w.lx)), int32(math.Round(w.ly))
+	}
+	px, py = w.spring.follow(tx, ty, scale)
 	send = !w.have || px != w.px || py != w.py
 	w.px, w.py, w.have = px, py, true
 	return nx, ny, px, py, send
