@@ -1137,8 +1137,7 @@ func (self *TouchHandler) execute_key_action(start time.Time, key_name string, u
 				logger.Errorf("key[%s]%s\tstate abnormal, dropping event", key_name, UDF[up_down])
 				return
 			}
-			x := int32(action.Get("POS").GetIndex(0).MustFloat64()*float64(self.rel_screen_x)) + rand_offset()
-			y := int32(action.Get("POS").GetIndex(1).MustFloat64()*float64(self.rel_screen_y)) + rand_offset()
+			x, y := self.land_xy(key_name, action.Get("POS").GetIndex(0).MustFloat64()*float64(self.rel_screen_x), action.Get("POS").GetIndex(1).MustFloat64()*float64(self.rel_screen_y))
 			if rt := self.hz_for(action); rt != nil && rt.hold {
 				self.key_action_state_save.Store(key_name, rt.eng.hold_begin(float64(x), float64(y)))
 				return
@@ -1173,8 +1172,7 @@ func (self *TouchHandler) execute_key_action(start time.Time, key_name string, u
 	case "CLICK": //runs once on press only, no state is saved so down is not answered and no down arrives here
 		if up_down == DOWN {
 			go (func() {
-				x := int32(action.Get("POS").GetIndex(0).MustFloat64()*float64(self.rel_screen_x)) + rand_offset()
-				y := int32(action.Get("POS").GetIndex(1).MustFloat64()*float64(self.rel_screen_y)) + rand_offset()
+				x, y := self.land_xy(key_name, action.Get("POS").GetIndex(0).MustFloat64()*float64(self.rel_screen_x), action.Get("POS").GetIndex(1).MustFloat64()*float64(self.rel_screen_y))
 				if self.hz_for(action) != nil {
 					self.tap_sync(key_name, x, y, true)
 				} else {
@@ -1199,10 +1197,12 @@ func (self *TouchHandler) execute_key_action(start time.Time, key_name string, u
 				for {
 					if rt := self.hz_for(action); rt != nil {
 						d, iv := rt.eng.auto_fire_times(float64(down_time), float64(interval_time))
-						rt.eng.tap(key_name, float64(x+rand_offset()), float64(y+rand_offset()), hz_tap_opts{fixed_ms: d})
+						lx, ly := self.land_xy(key_name, float64(x), float64(y))
+						rt.eng.tap(key_name, float64(lx), float64(ly), hz_tap_opts{fixed_ms: d})
 						time.Sleep(time.Duration(iv * float64(time.Millisecond)))
 					} else {
-						tid := self.touch_require(x+rand_offset(), y+rand_offset(), true)
+						lx, ly := self.land_xy(key_name, float64(x), float64(y))
+						tid := self.touch_require(lx, ly, true)
 						time.Sleep(time.Duration(down_time) * time.Millisecond)
 						self.touch_release(tid)
 						time.Sleep(time.Duration(interval_time) * time.Millisecond)
@@ -1235,8 +1235,7 @@ func (self *TouchHandler) execute_key_action(start time.Time, key_name string, u
 				go (func() {
 					holds := make([]*hz_held, 0)
 					for i := range action.Get("POS_S").MustArray() {
-						x := int32(action.Get("POS_S").GetIndex(i).GetIndex(0).MustFloat64()*float64(self.rel_screen_x)) + rand_offset()
-						y := int32(action.Get("POS_S").GetIndex(i).GetIndex(1).MustFloat64()*float64(self.rel_screen_y)) + rand_offset()
+						x, y := self.land_xy(fmt.Sprintf("%s#%d", key_name, i), action.Get("POS_S").GetIndex(i).GetIndex(0).MustFloat64()*float64(self.rel_screen_x), action.Get("POS_S").GetIndex(i).GetIndex(1).MustFloat64()*float64(self.rel_screen_y))
 						holds = append(holds, rt.eng.hold_begin(float64(x), float64(y))) //the engine staggers the downs 8..20ms
 					}
 					<-release_signal
@@ -1250,8 +1249,7 @@ func (self *TouchHandler) execute_key_action(start time.Time, key_name string, u
 			}
 			go (func() {
 				for i := range action.Get("POS_S").MustArray() {
-					x := int32(action.Get("POS_S").GetIndex(i).GetIndex(0).MustFloat64()*float64(self.rel_screen_x)) + rand_offset()
-					y := int32(action.Get("POS_S").GetIndex(i).GetIndex(1).MustFloat64()*float64(self.rel_screen_y)) + rand_offset()
+					x, y := self.land_xy(fmt.Sprintf("%s#%d", key_name, i), action.Get("POS_S").GetIndex(i).GetIndex(0).MustFloat64()*float64(self.rel_screen_x), action.Get("POS_S").GetIndex(i).GetIndex(1).MustFloat64()*float64(self.rel_screen_y))
 					tid := self.touch_require(x, y, true)
 					tid_save = append(tid_save, tid)
 					time.Sleep(time.Duration(8) * time.Millisecond) // 8ms interval, whether a delay is needed is still to be verified

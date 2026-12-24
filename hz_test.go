@@ -577,22 +577,36 @@ func TestHzClickHoldSpec(t *testing.T) {
 	}
 	p99 := hz_pct(maxabs, 0.99)
 	hi5 := hz_energy_above(xs, 125, 5)
-	t.Logf("CLICK hold: p99 amplitude %.3f px, energy above 5 Hz %.4f, within 1.5px at 500ms %.2f%%, var(2s)=%.3f var(4s)=%.3f",
-		p99, hi5, 100*(1-float64(over500)/n), hz_var(x2000), hz_var(x4000))
-	if p99 > 1.5 {
+	d500, d1600 := make([]float64, 0, n), make([]float64, 0, n)
+	for i := range xs {
+		d500 = append(d500, math.Hypot(xs[i][62], ys[i][62]))
+		d1600 = append(d1600, math.Hypot(xs[i][200], ys[i][200]))
+	}
+	t.Logf("CLICK hold: p99 amplitude %.1f px, energy above 5 Hz %.4f, dist from landing p50/p90 at 0.5 s %.1f/%.1f, at 1.6 s %.1f/%.1f, var(2s)=%.1f var(4s)=%.1f",
+		p99, hi5, hz_pct(d500, 0.5), hz_pct(d500, 0.9), hz_pct(d1600, 0.5), hz_pct(d1600, 0.9), hz_var(x2000), hz_var(x4000))
+	_ = over500
+	// real holds (748 touches of the captures): from the landing p50/p90 are 2/14 px at 0.4 s, 5/26 at 0.8 s,
+	// 6/31 at 1.6 s; the thumb never gets further than about 50 px
+	if m := hz_pct(d500, 0.5); m < 1 || m > 4 {
+		t.Errorf("median distance at 0.5 s %.2f px, real 2..3", m)
+	}
+	if m := hz_pct(d500, 0.9); m < 8 || m > 24 {
+		t.Errorf("p90 distance at 0.5 s %.2f px, real 14..18", m)
+	}
+	if m, q := hz_pct(d1600, 0.5), hz_pct(d1600, 0.9); m < 3 || m > 11 || q < 18 || q > 45 {
+		t.Errorf("distance at 1.6 s p50 %.2f p90 %.2f px, real 6 / 31", m, q)
+	}
+	if p99 > 60 {
 		t.Errorf("p99 amplitude %v", p99)
 	}
-	if hi5 >= 0.05 {
+	if hi5 >= 0.05 { // slides are smooth: no jitter
 		t.Errorf("energy above 5 Hz %v", hi5)
 	}
-	if float64(over500)/n > 0.05 {
-		t.Errorf("%d holds left 1.5px at 500ms", over500)
-	}
-	if hz_var(x4000) > 1.5*hz_var(x2000) { // a random walk would double
+	if hz_var(x4000) > 1.8*hz_var(x2000) { // a random walk would double
 		t.Errorf("not mean reverting: var(4s)/var(2s) = %v", hz_var(x4000)/hz_var(x2000))
 	}
-	if sd := math.Sqrt(hz_var(x4000)); sd < 0.15 {
-		t.Errorf("drift is frozen, sd %v", sd)
+	if sd := math.Sqrt(hz_var(x4000)); sd < 2 {
+		t.Errorf("hold is frozen, sd %v", sd)
 	}
 }
 

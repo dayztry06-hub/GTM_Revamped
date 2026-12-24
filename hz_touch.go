@@ -17,6 +17,9 @@ type hz_params struct {
 	// A: tap length, truncated normal in ms
 	TapMean, TapSd float64
 	TapMin, TapMax float64
+	// the long taps: real taps are right skewed (p90 124 ms, p95 200 ms), a share TapTailP of them is drawn
+	// from a lognormal with median TapTailMed, log sd TapTailSd, never longer than TapTailMax
+	TapTailP, TapTailMed, TapTailSd, TapTailMax float64
 	// touch signature, from real_touches.log (NVT panel, 120 Hz): pressure is a
 	// fixed 1 while down (written by the uinput backend); TOUCH_MAJOR is sent
 	// every frame, never repeats, moves by +-1 in ~85% of frames, rises to the
@@ -93,6 +96,8 @@ type hz_params struct {
 	// lines between the eight directions, 1 = measured on a real thumb). WheelPathLean leans upward
 	// pushes to the left by that many degrees (the real thumb leans 10).
 	WheelPathScale, WheelPathLean float64
+	// Land is where a thumb touches down on a button (hz_land.go; Scale 0 = the legacy uniform +-10 px).
+	Land hz_land_params
 }
 
 // hz_competitive_classes are the drift budgets: slow, mean-reverting, hard
@@ -104,9 +109,9 @@ func hz_competitive_classes() (click, press, wheel, drag hz_class) {
 	// fall): taps 9.5 sd 2.5 (n 124), 150..500 ms holds 8.8 sd 2.6 (n 20), holds
 	// over 500 ms 10.3 sd 2.9 (n 37). Windows are the observed p5 and p95.
 	click = hz_class{DriftBound: 1.0, DriftTheta: 0.4, DriftSigma: 0.3, DriftStepMin: 300, DriftStepMax: 800, DriftCutHz: 4,
-		Level: hz_range{3.5, 16.5, 9.5}, LevelSd: 2.5, Scale: 1}
+		Level: hz_range{3.5, 16.5, 9.5}, LevelSd: 2.5, Scale: 1, Micro: hz_micro_tuned}
 	press = hz_class{DriftBound: 0.5, DriftTheta: 0.4, DriftSigma: 0.2, DriftStepMin: 500, DriftStepMax: 1000, DriftCutHz: 3,
-		Level: hz_range{2.8, 12.5, 8.8}, LevelSd: 2.6, Scale: 1}
+		Level: hz_range{2.8, 12.5, 8.8}, LevelSd: 2.6, Scale: 1, Micro: hz_micro_tuned}
 	wheel = hz_class{Level: hz_range{4.5, 20.5, 11.9}, LevelSd: 2.9, Scale: 1}
 	drag = hz_class{DriftBound: 0.5, DriftTheta: 0.4, DriftSigma: 0.2, DriftStepMin: 100, DriftStepMax: 250, DriftCutHz: 3,
 		Level: hz_range{4.5, 20.5, 10.3}, LevelSd: 2.9, Scale: 1}
@@ -117,7 +122,7 @@ func hz_competitive_classes() (click, press, wheel, drag hz_class) {
 func hz_default_params() hz_params {
 	c, p, w, d := hz_competitive_classes()
 	return hz_params{
-		TapMean: 85, TapSd: 15, TapMin: 50, TapMax: 150,
+		TapMean: 85, TapSd: 15, TapMin: 50, TapMax: 150, TapTailP: 0.10, TapTailMed: 190, TapTailSd: 0.4, TapTailMax: 320,
 		MajorAxisMax: 255, // declared ABS_MT_TOUCH_MAJOR max
 		MajorRevert:  0.2, MajorWanderSd: 1.2, MajorWanderTau: 2000,
 		TickMs: 1000.0 / 120, TickJit: 0.02, // the panel reports every 8.33 ms, 8.0..8.6 in the log
@@ -138,7 +143,7 @@ func hz_default_params() hz_params {
 		FloorMs: 150, FloorDelayMin: 50, FloorDelayMax: 150,
 		ClockEpsMs: 2, ClockDitherMin: 2, ClockDitherMax: 6,
 		GapMin: 50, GapP50: 183, GapP95: 1651,
-		WheelSettleMs: wheel_settle_ms, WheelReturnMs: wheel_return_ms, WheelRiseTauMs: wheel_rise_tau_ms, WheelTailMs: wheel_tail_tau_ms, WheelTailMix: wheel_tail_mix, WheelFrameHz: wheel_frame_hz, WheelLandDwell: 1, ReleaseFall: true, WheelSubpx: true, WheelLandSpread: 0.35, ReleaseCarry: 1, WheelReachJitter: 0.05, WheelPathScale: 1, WheelPathLean: 2,
+		WheelSettleMs: wheel_settle_ms, WheelReturnMs: wheel_return_ms, WheelRiseTauMs: wheel_rise_tau_ms, WheelTailMs: wheel_tail_tau_ms, WheelTailMix: wheel_tail_mix, WheelFrameHz: wheel_frame_hz, WheelLandDwell: 1, ReleaseFall: true, WheelSubpx: true, WheelLandSpread: 0.35, ReleaseCarry: 1, WheelReachJitter: 0.05, WheelPathScale: 1, WheelPathLean: 2, Land: hz_land_defaults(),
 		GraceMin: 90, GraceMean: 170, GraceMax: 400, GraceSd: 55,
 	}
 }
@@ -190,7 +195,11 @@ func hz_sample_plan(r *hz_rng, p *hz_params, cls hz_class, fatigue, fixed_ms flo
 	case fixed_ms > 0:
 		pl.contact = fixed_ms
 	case fixed_ms == 0:
-		pl.contact = hz_trunc(p.TapMin, p.TapMax, func() float64 { return p.TapMean*fatigue + p.TapSd*r.norm() })
+		if p.TapTailP > 0 && r.f64() < p.TapTailP {
+			pl.contact = hz_trunc(p.TapMax, p.TapTailMax, func() float64 { return p.TapTailMed * fatigue * math.Exp(p.TapTailSd*r.norm()) })
+		} else {
+			pl.contact = hz_trunc(p.TapMin, p.TapMax, func() float64 { return p.TapMean*fatigue + p.TapSd*r.norm() })
+		}
 	default:
 		pl.contact = -1
 	}
@@ -217,6 +226,12 @@ type hz_touch_gen struct {
 	pl       hz_touch_plan
 	r        *hz_rng
 	dn       *hz_drift2
+	mi       *hz_micro
+	lift     hz_lift
+	mp       hz_micro_params // planned lazily at the first falling frame: it needs the hold time
+	mk       float64
+	lr       *hz_rng
+	lplanned bool
 	dx, dy   float64
 	vals     []int32 // value of every frame generated so far
 	fd       int     // first falling frame, <0 while an open ended hold has not been released
@@ -231,7 +246,10 @@ type hz_touch_gen struct {
 // 150 ms get no position drift: every tap in the log is perfectly still.
 func hz_new_touch_gen(r *hz_rng, p *hz_params, pl hz_touch_plan, cls hz_class, with_drift bool) *hz_touch_gen {
 	g := &hz_touch_gen{p: p, pl: pl, r: r, fd: -1}
-	if with_drift && cls.DriftBound > 0 && (pl.contact <= 0 || pl.contact > 150) {
+	if with_drift && cls.Micro.Rate > 0 {
+		g.mi = hz_new_micro(r.fork(), cls.Micro, cls.sc())
+		g.mp, g.mk, g.lr = cls.Micro, cls.sc(), r.fork()
+	} else if with_drift && cls.DriftBound > 0 && (pl.contact <= 0 || pl.contact > 150) {
 		g.dn = hz_new_drift2(r, cls)
 	}
 	if pl.contact > 0 {
@@ -319,6 +337,14 @@ func (g *hz_touch_gen) fill(f int) {
 			v = pl.up[1] * pl.level
 		case g.fd >= 0 && k >= g.fd:
 			v = pl.down[k-g.fd] * g.level_at(k)
+			if !g.lplanned && g.lr != nil {
+				g.lplanned = true
+				g.lift = hz_plan_lift(g.lr, g.mp, g.mk, float64(g.fd)*g.p.TickMs)
+			}
+			if g.lift.on && !g.lift.done && k-g.fd >= g.lift.frame {
+				g.dx, g.dy = g.dx+g.lift.dx, g.dy+g.lift.dy
+				g.lift.done = true
+			}
 		default:
 			// zigzag step towards the (slowly wandering) level
 			lv := g.level_at(k)
@@ -328,7 +354,9 @@ func (g *hz_touch_gen) fill(f int) {
 			} else {
 				v = float64(last - g.step_mag(false))
 			}
-			if g.dn != nil {
+			if g.mi != nil {
+				g.dx, g.dy = g.mi.at(float64(k) * g.p.TickMs)
+			} else if g.dn != nil {
 				g.dx, g.dy = g.dn.at(float64(k) * g.p.TickMs)
 			}
 		}
@@ -380,6 +408,10 @@ func (g *hz_touch_gen) next() (s hz_sample, done bool) {
 	at := float64(k) * g.p.TickMs
 	if rf := g.release_frame(); rf >= 0 && k >= rf {
 		g.done = true
+		if g.lift.on && !g.lift.done {
+			g.dx, g.dy = g.dx+g.lift.dx, g.dy+g.lift.dy
+			g.lift.done = true
+		}
 		return hz_sample{at: at, kind: TouchActionRelease, dx: g.dx, dy: g.dy}, false
 	}
 	g.fill(k)

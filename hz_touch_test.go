@@ -252,27 +252,48 @@ func TestHzFrameGridAndTapDuration(t *testing.T) {
 	}
 }
 
-// Every tap in the log is perfectly still; so are ours.
-func TestHzTapsDoNotMove(t *testing.T) {
+// Real taps (748 touches of the in game and circle captures): 82% never change position by a raw unit, the
+// rest shift a few px in the last frames while the finger lifts (median 3 px), the first 50 ms of a contact never move.
+func TestHzTapsMoveLikeRealTaps(t *testing.T) {
 	prof := hz_real_profile(t)
 	p, _, _ := hz_build_params("competitive", prof, nil)
 	r := hz_new_rng(5)
-	for i := 0; i < 3000; i++ {
-		_, ss := hz_contact(r, &p, p.Click, 0, 0)
+	const n = 6000
+	moved := 0
+	var mags []float64
+	for i := 0; i < n; i++ {
+		pl := hz_sample_plan(r, &p, p.Click, 1, 0)
+		g := hz_new_touch_gen(r.fork(), &p, pl, p.Click, true)
+		ss := hz_run_to_end(g, 0)
+		var mx float64
 		for _, s := range ss {
-			if s.dx != 0 || s.dy != 0 {
-				t.Fatalf("tap %d moved %v,%v", i, s.dx, s.dy)
-			}
+			d := math.Hypot(s.dx, s.dy)
+			mx = math.Max(mx, d)
+		}
+		if mx > 0.05 {
+			moved++
+			mags = append(mags, mx)
 		}
 	}
-	// holds do wander, within the class bound
+	share := float64(moved) / n
+	t.Logf("taps that move: %.1f%% (real 15..18), median shift %.2f px (real 3.0), p90 %.2f", 100*share, hz_pct(mags, 0.5), hz_pct(mags, 0.9))
+	if share < 0.08 || share > 0.32 {
+		t.Errorf("%.1f%% of taps move, real 15..18%%", 100*share)
+	}
+	if m := hz_pct(mags, 0.5); m < 1.2 || m > 6 {
+		t.Errorf("median tap shift %.2f px", m)
+	}
+	if hz_pct(mags, 0.99) > 40 {
+		t.Errorf("p99 tap shift %.1f px", hz_pct(mags, 0.99))
+	}
+	// holds do wander, within the micro bound
 	_, ss := hz_contact(r, &p, p.Click, -1, 3000)
 	var mx float64
 	for _, s := range ss {
 		mx = math.Max(mx, math.Hypot(s.dx, s.dy))
 	}
-	t.Logf("3 s hold of CLICK class: max displacement %.2f px (bound %.1f)", mx, p.Click.DriftBound*1.5)
-	if mx == 0 || mx > p.Click.DriftBound*1.5+0.5 {
+	t.Logf("3 s hold of CLICK class: max displacement %.2f px (bound %.1f)", mx, p.Click.Micro.Bound)
+	if mx > p.Click.Micro.Bound*1.6+0.5 {
 		t.Errorf("hold displacement %v", mx)
 	}
 }

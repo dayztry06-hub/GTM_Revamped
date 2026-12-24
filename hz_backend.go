@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"time"
@@ -32,6 +33,7 @@ type hz_runtime struct {
 	hold     bool
 	wheel    bool
 	wm       hz_wheel_motion
+	land     *hz_lander // nil = the legacy uniform offset
 }
 
 // hz_configure reads the HUMANIZE block of the layout file:
@@ -80,6 +82,9 @@ func (self *TouchHandler) hz_configure(cfg *simplejson.Json, mapper_path string)
 	seed := uint64(b.Get("SEED").MustInt64(0))
 	rt.eng = hz_new_engine(seed, params, self, nil)
 	rt.wm = hz_new_wheel_motion(params)
+	if params.Land.Scale > 0 {
+		rt.land = hz_new_lander(seed, params.Land)
+	}
 	if len(legacy) > 0 {
 		logger.Warnf("humanizer: %v no longer do anything, TOUCH_MAJOR now follows the frame model measured from the real log (see TOUCH_MAJOR_LEVEL)", legacy)
 	}
@@ -114,7 +119,7 @@ func (self *TouchHandler) hz_configure(cfg *simplejson.Json, mapper_path string)
 			logger.Infof("forensic log: %s (wheel and touch down/up only, CLOCK_MONOTONIC like getevent -t)", path)
 		}
 	}
-	hz_fx.note("cfg", -1, self.wheel_init_x, self.wheel_init_y, fmt.Sprintf("wheel_range=%d shift_range=%d screen=%dx%d settle_ms=%.0f return_ms=%.0f rise_tau_ms=%.0f tail_ms=%.0f tail_mix=%.2f frame_hz=%.1f subpx=%d land_spread=%.2f lift_carry=%.2f reach_jitter=%.2f path_scale=%.2f path_lean=%.1f glide=%d grace_ms=%.0f..%.0f", self.wheel_range, self.wheel_shift_range, self.rel_screen_x, self.rel_screen_y, params.WheelSettleMs, params.WheelReturnMs, params.WheelRiseTauMs, params.WheelTailMs, params.WheelTailMix, params.WheelFrameHz, b2i(params.WheelSubpx), params.WheelLandSpread, params.ReleaseCarry, params.WheelReachJitter, params.WheelPathScale, params.WheelPathLean, b2i(params.ReleaseGlide), params.GraceMin, params.GraceMax))
+	hz_fx.note("cfg", -1, self.wheel_init_x, self.wheel_init_y, fmt.Sprintf("wheel_range=%d shift_range=%d screen=%dx%d settle_ms=%.0f return_ms=%.0f rise_tau_ms=%.0f tail_ms=%.0f tail_mix=%.2f frame_hz=%.1f subpx=%d land_spread=%.2f lift_carry=%.2f reach_jitter=%.2f path_scale=%.2f path_lean=%.1f land_scale=%.2f land_sd=%.1f glide=%d grace_ms=%.0f..%.0f", self.wheel_range, self.wheel_shift_range, self.rel_screen_x, self.rel_screen_y, params.WheelSettleMs, params.WheelReturnMs, params.WheelRiseTauMs, params.WheelTailMs, params.WheelTailMix, params.WheelFrameHz, b2i(params.WheelSubpx), params.WheelLandSpread, params.ReleaseCarry, params.WheelReachJitter, params.WheelPathScale, params.WheelPathLean, params.Land.Scale, params.Land.SdX, b2i(params.ReleaseGlide), params.GraceMin, params.GraceMax))
 	logger.Infof("humanizer wheel: rise lag=%.0f ms + tail %.0f ms x%.2f (0 = off) frame rate=%.0f Hz (0 = off) spring settle=%.0f ms return=%.0f ms release grace=%.0f..%.0f ms (mean %.0f, 0 = off) release glide=%v", params.WheelRiseTauMs, params.WheelTailMs, params.WheelTailMix, params.WheelFrameHz, params.WheelSettleMs, params.WheelReturnMs, params.GraceMin, params.GraceMax, params.GraceMean, params.ReleaseGlide)
 	logger.Infof("humanizer on: profile=%v misclick=%v floor=%v hold=%v wheel=%v touch_profile=%v touch_major axis max=%v frame=%.2f ms level click=%.1f press=%.1f wheel=%.1f", pname, rt.misclick, rt.floor, rt.hold, rt.wheel, used, params.MajorAxisMax, params.TickMs, params.Click.Level.Mean, params.Press.Level.Mean, params.Wheel.Level.Mean)
 }
@@ -183,6 +188,16 @@ func (self *TouchHandler) hz_release(id int32) { self.touch_release(id) }
 // tap_sync injects one tap and returns when it is finished. With the
 // humanizer on it uses the sampled model, otherwise the old 8ms tap.
 // click=true allows the floor and decoy rules (plain CLICK keys only).
+// land_xy is the landing point of a touch down on the button key whose centre is at cx, cy: with the humanizer
+// on, the measured heavy tailed and correlated offset; otherwise the legacy uniform one.
+func (self *TouchHandler) land_xy(key string, cx, cy float64) (int32, int32) {
+	if rt := self.hz.Load(); rt != nil && rt.land != nil {
+		dx, dy := rt.land.offset(key)
+		return int32(math.Round(cx + dx)), int32(math.Round(cy + dy))
+	}
+	return int32(cx) + rand_offset(), int32(cy) + rand_offset()
+}
+
 func (self *TouchHandler) tap_sync(key string, x, y int32, click bool) {
 	if rt := self.hz.Load(); rt != nil {
 		rt.eng.tap(key, float64(x), float64(y), hz_tap_opts{floor: click && rt.floor, misclick: click && rt.misclick})

@@ -74,6 +74,7 @@ type hz_class struct {
 	Level                              hz_range // window of the TOUCH_MAJOR level of a contact, raw units
 	LevelSd                            float64
 	Scale                              float64
+	Micro                              hz_micro_params // slides of a resting finger, replaces the slow drift when Rate > 0
 }
 
 func (c hz_class) scaled(k float64) hz_class {
