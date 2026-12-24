@@ -146,3 +146,71 @@ func TestHzPathConfigKeys(t *testing.T) {
 		t.Error("PATH_SCALE 3 must fail")
 	}
 }
+
+// simCircleStats runs a circle of the given pace through the stick chain and measures the turns after the first:
+// the speed ripple (sd over mean of the frame to frame travel), the reach (median distance from the centre of the loop)
+// and the tilt of the long axis of the loop.
+func simCircleStats(scale float64, per float64, seed int64) (spcv, reach, ecc float64) {
+	rand.Seed(seed)
+	var sv, rv, ev []float64
+	for run := 0; run < 16; run++ {
+		_, xs, ys := simRun(simCircle(5, run%2 == 0, simDur(per, per*0.1, per*0.5)), scale, 2, true)
+		n := int(8 * per * 1.0 * 120 / 1000) // frames of one turn
+		xs, ys = xs[n:], ys[n:]
+		var cx, cy float64
+		for i := range xs {
+			cx += xs[i]
+			cy += ys[i]
+		}
+		cx, cy = cx/float64(len(xs)), cy/float64(len(ys))
+		var sp []float64
+		for i := 1; i < len(xs); i++ {
+			sp = append(sp, math.Hypot(xs[i]-xs[i-1], ys[i]-ys[i-1]))
+		}
+		var m, v float64
+		for _, s := range sp {
+			m += s
+		}
+		m /= float64(len(sp))
+		for _, s := range sp {
+			v += (s - m) * (s - m)
+		}
+		sv = append(sv, math.Sqrt(v/float64(len(sp)))/m)
+		var rs []float64
+		var sxx, syy, sxy float64
+		for i := range xs {
+			dx, dy := xs[i]-cx, ys[i]-cy
+			rs = append(rs, math.Hypot(dx, dy))
+			sxx, syy, sxy = sxx+dx*dx, syy+dy*dy, sxy+dx*dy
+		}
+		rv = append(rv, simPct(rs, .5))
+		tr, det := sxx+syy, sxx*syy-sxy*sxy
+		l1, l2 := tr/2+math.Sqrt(tr*tr/4-det), tr/2-math.Sqrt(tr*tr/4-det)
+		ev = append(ev, 1-math.Sqrt(l2/l1))
+	}
+	return simPct(sv, .5), simPct(rv, .5), simPct(ev, .5)
+}
+
+// A slow circle of keys used to be eight jumps and stops (speed sd 0.67 of the mean). A thumb's own circles
+// have a speed sd of 0.27 to 0.40 (300 s of capture, 117 turns), a loop of 0.8 to 1.0 of the range and an egg
+// that is at least a little oval.
+func TestHzPathCircleGlidesLikeAThumb(t *testing.T) {
+	for _, c := range []struct {
+		name         string
+		per          float64
+		minSp, maxSp float64
+	}{{"slow", 215, 0.15, 0.45}, {"normal", 125, 0.15, 0.45}} {
+		off, _, _ := simCircleStats(0, c.per, 3)
+		sp, reach, ecc := simCircleStats(1, c.per, 3)
+		t.Logf("%s: speed sd off %.2f on %.2f, reach %.0f px, ellipse %.3f", c.name, off, sp, reach, ecc)
+		if sp < c.minSp || sp > c.maxSp {
+			t.Errorf("%s: speed sd %.2f outside %.2f..%.2f (off %.2f)", c.name, sp, c.minSp, c.maxSp, off)
+		}
+		if reach < 0.7*float64(simRange) || reach > 1.05*float64(simRange) {
+			t.Errorf("%s: reach %.0f px of a %d px range", c.name, reach, simRange)
+		}
+		if ecc < 0.04 {
+			t.Errorf("%s: loop is too round (ellipse %.3f), a real thumb is at 0.08 to 0.17", c.name, ecc)
+		}
+	}
+}

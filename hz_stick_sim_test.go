@@ -127,16 +127,21 @@ func simAxis(a, b simKeys, n int, hold float64) []simStep {
 
 func simScenarios() map[string]func() []simStep {
 	return map[string]func() []simStep{
-		"circle":  func() []simStep { return simCircle(5, rand.Intn(2) == 0, simDur(135, 25, 80)) },
-		"strafe":  func() []simStep { return simAxis(simKeys{left: true}, simKeys{right: true}, 14, 330) },
-		"fwdback": func() []simStep { return simAxis(simKeys{up: true}, simKeys{down: true}, 14, 380) },
+		"circle": func() []simStep { return simCircle(5, rand.Intn(2) == 0, simDur(135, 25, 80)) },
+		// the three paces of the real circle capture: 1.7 s, 1.0 s and 0.5 s a turn
+		"circle_slow": func() []simStep { return simCircle(4, rand.Intn(2) == 0, simDur(215, 20, 120)) },
+		"circle_norm": func() []simStep { return simCircle(6, rand.Intn(2) == 0, simDur(125, 12, 70)) },
+		"circle_fast": func() []simStep { return simCircle(10, rand.Intn(2) == 0, simDur(62, 6, 35)) },
+		"strafe":      func() []simStep { return simAxis(simKeys{left: true}, simKeys{right: true}, 14, 330) },
+		"fwdback":     func() []simStep { return simAxis(simKeys{up: true}, simKeys{down: true}, 14, 380) },
 	}
 }
 
 var simTunables = map[string]*float64{
 	"path_sigma_deg": &path_sigma_deg, "path_sigma_v": &path_sigma_v, "path_limit_deg": &path_limit_deg, "path_sigma_r": &path_sigma_r, "path_limit_r": &path_limit_r,
 	"path_wander_deg": &path_wander_deg, "path_wander_r": &path_wander_r, "path_wander_tau": &path_wander_tau,
-	"path_ell": &path_ell, "path_kvar": &path_kvar, "path_sp_flip": &path_sp_flip, "path_sp_sd": &path_sp_sd, "path_kh": &path_kh, "path_kv": &path_kv, "path_ko": &path_ko, "path_tau_b": &path_tau_b,
+	"path_ell": &path_ell, "path_ell_hold": &path_ell_hold, "path_kvar": &path_kvar, "path_sp_flip": &path_sp_flip, "path_sp_sd": &path_sp_sd, "path_kh": &path_kh, "path_kv": &path_kv, "path_ko": &path_ko, "path_tau_b": &path_tau_b,
+	"path_glide_k": &path_glide_k, "path_glide_min": &path_glide_min, "path_glide_max": &path_glide_max, "path_glide_deg": &path_glide_deg, "path_phi_deg": &path_phi_deg, "path_phi_sd": &path_phi_sd, "path_e3": &path_e3, "path_tauc": &path_tauc, "path_glide_r": &path_glide_r, "path_rc": &path_rc, "path_ring_sp": &path_ring_sp,
 }
 
 func simApplySet(t *testing.T, spec string) {

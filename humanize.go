@@ -258,7 +258,7 @@ func (w *wheel_walker) tick(last_x, last_y, init_x, init_y, target_x, target_y i
 				lpx, lpy = (1-w.mix)*w.lx+w.mix*w.l2x, (1-w.mix)*w.ly+w.mix*w.l2y
 			}
 		}
-		sp = w.path.move(init_x, init_y, lpx, lpy, target_x, target_y)
+		sp = w.path.move(init_x, init_y, lpx, lpy, w.path.ax, w.path.ay)
 	}
 	if !chain {
 		send = !w.have || nx != w.px || ny != w.py
