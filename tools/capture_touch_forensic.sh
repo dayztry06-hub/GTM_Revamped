@@ -4,6 +4,7 @@
 #   bash capture_touch_forensic.sh mapper   (mapper running, keyboard and mouse; also copies the mapper csv)
 #   bash capture_touch_forensic.sh real_game [minutes]    your own thumb IN THE GAME, 5 minutes by default
 #   bash capture_touch_forensic.sh mapper_game [minutes]  mapper running, keyboard IN THE GAME
+#   bash capture_touch_forensic.sh real_circles [minutes]  your own thumb IN THE GAME doing the circle routine (printed first), 8 minutes by default
 # The two game modes record one long phase (free_game) after a 20 second countdown so you can switch to the game
 # (spoken cues when termux-tts-speak exists, a bell at the start and end), and sample the display refresh rate
 # and the foreground app every 5 seconds into an ### ENV section. Termux keeps running in the background.
@@ -77,12 +78,25 @@ CDRIFT="$(printf '%s' "$FLAT" | grep -o '"DRIFT_SCALE":{[^{}]*}' | head -1)"
 } > "$OUT"
 
 GAME=0
-case "$MODE" in *_game) GAME=1 ;; esac
+case "$MODE" in *_game|real_circles) GAME=1 ;; esac
+case "$MODE" in real*) su -c 'pkill -9 -f "[g]o-touch-mapper_hz"' </dev/null >/dev/null 2>&1 || true ;; esac
 MINS="${2:-5}"
+[ "$MODE" = real_circles ] && MINS="${2:-8}"
+ROUTINE="CIRCLE ROUTINE, in the game lobby or training, thumb on the stick, count the turns, no timing needed:
+ 1 slow circles, full push to the edge, thumb stays down: 15 clockwise, then 15 counter clockwise
+ 2 normal pace circles like looking around while running: 25 clockwise, 25 counter clockwise
+ 3 fast circles: 15 clockwise, 15 counter clockwise
+ 4 half push circles (walk ring, thumb well inside the edge): 8 each way
+ 5 step circles, like pressing keys one after the other: go around the 8 directions in order, about 0.15 s on each, 8 turns each way
+ 6 reversals: one turn clockwise then straight into one turn counter clockwise without lifting, 10 times
+ 7 arcs: quarter and half turns, up to right to down and back, lift between them, 15 each way
+ 8 validation: strafe left right at your normal pace 20 times, sweep up down through the centre 20 times, hold up 3 s and hold down 3 s, 6 times each, lift between holds
+pause a second between the blocks, the order does not matter, mistakes are fine, just keep going"
 if [ "$GAME" = 1 ]; then
   case "$MODE" in
     real_game)   TXT="play your normal match with your own thumb: move with the stick, strafe, sprint, fight, use the buttons" ;;
     mapper_game) TXT="play your normal match with keyboard and mouse through the mapper: move, strafe, sprint, fight, use the buttons" ;;
+    real_circles) TXT="circle routine, see the list printed above" ;;
     *) echo "unknown mode $MODE"; exit 1 ;;
   esac
   echo "free_game|${HZ_GAME_SECS:-$((MINS * 60))}|$TXT" > "$WORK/phases"
@@ -135,6 +149,11 @@ while IFS='|' read -r NAME SECS TXT; do
   echo "    $TXT"
   if [ "$GAME" = 1 ]; then
     CD="${HZ_COUNTDOWN:-20}"
+    if [ "$MODE" = real_circles ]; then
+      CD="${HZ_COUNTDOWN:-60}"
+      echo
+      printf '%s\n' "$ROUTINE"
+    fi
     echo "    open the game now, recording starts in $CD seconds and runs $MINS minutes"
     notify "SWITCH TO THE GAME" "recording starts in $CD seconds, runs $((SECS / 60)) min $((SECS % 60)) s"
     sleep "$CD"
