@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"time"
@@ -30,6 +31,7 @@ type hz_runtime struct {
 	floor    bool
 	hold     bool
 	wheel    bool
+	wm       hz_wheel_motion
 }
 
 // hz_configure reads the HUMANIZE block of the layout file:
@@ -77,6 +79,7 @@ func (self *TouchHandler) hz_configure(cfg *simplejson.Json, mapper_path string)
 	}
 	seed := uint64(b.Get("SEED").MustInt64(0))
 	rt.eng = hz_new_engine(seed, params, self, nil)
+	rt.wm = hz_new_wheel_motion(params)
 	if len(legacy) > 0 {
 		logger.Warnf("humanizer: %v no longer do anything, TOUCH_MAJOR now follows the frame model measured from the real log (see TOUCH_MAJOR_LEVEL)", legacy)
 	}
@@ -104,6 +107,15 @@ func (self *TouchHandler) hz_configure(cfg *simplejson.Json, mapper_path string)
 	ds := b.Get("DRIFT_SCALE")
 	rt.eng.set_scales(ds.Get("CLICK").MustFloat64(1), ds.Get("PRESS").MustFloat64(1), ds.Get("WHEEL").MustFloat64(1), ds.Get("DRAG").MustFloat64(1))
 	self.hz.Store(rt)
+	if b.Get("FORENSIC").MustBool(true) {
+		if path, err := hz_fx.start(filepath.Dir(mapper_path), b.Get("FORENSIC_MAX_MB").MustInt(40)); err != nil {
+			logger.Errorf("forensic log: %v", err)
+		} else {
+			logger.Infof("forensic log: %s (wheel and touch down/up only, CLOCK_MONOTONIC like getevent -t)", path)
+		}
+	}
+	hz_fx.note("cfg", -1, self.wheel_init_x, self.wheel_init_y, fmt.Sprintf("wheel_range=%d shift_range=%d screen=%dx%d settle_ms=%.0f return_ms=%.0f grace_ms=%.0f..%.0f", self.wheel_range, self.wheel_shift_range, self.rel_screen_x, self.rel_screen_y, params.WheelSettleMs, params.WheelReturnMs, params.GraceMin, params.GraceMax))
+	logger.Infof("humanizer wheel: settle=%.0f ms return=%.0f ms release grace=%.0f..%.0f ms (mean %.0f), 0 = off", params.WheelSettleMs, params.WheelReturnMs, params.GraceMin, params.GraceMax, params.GraceMean)
 	logger.Infof("humanizer on: profile=%v misclick=%v floor=%v hold=%v wheel=%v touch_profile=%v touch_major axis max=%v frame=%.2f ms level click=%.1f press=%.1f wheel=%.1f", pname, rt.misclick, rt.floor, rt.hold, rt.wheel, used, params.MajorAxisMax, params.TickMs, params.Click.Level.Mean, params.Press.Level.Mean, params.Wheel.Level.Mean)
 }
 
@@ -145,6 +157,9 @@ func (self *TouchHandler) hz_require(x, y float64, major int32) int32 {
 			self.allocated_id[i] = true
 			sx, sy := self.hz_scaled(x, y)
 			self.send_touch_control_pack_ex(TouchActionRequire, int32(i), sx, sy, major)
+			if hz_fx.enabled() {
+				hz_fx.note("down", int32(i), int32(x), int32(y), "engine")
+			}
 			return int32(i)
 		}
 	}

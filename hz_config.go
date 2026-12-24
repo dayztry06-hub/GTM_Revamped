@@ -136,6 +136,16 @@ func hz_apply_config(p *hz_params, b map[string]any, legacy *[]string) {
 		hz_set(&p.TapMax, t, "max")
 		hz_set(&p.TapSd, t, "sigma")
 	}
+	if wm := hz_sub(b, "WHEEL_MOTION"); wm != nil {
+		hz_set(&p.WheelSettleMs, wm, "SETTLE_MS")
+		hz_set(&p.WheelReturnMs, wm, "RETURN_MS")
+		if g := hz_sub(wm, "RELEASE_GRACE_MS"); g != nil {
+			hz_set(&p.GraceMin, g, "min")
+			hz_set(&p.GraceMean, g, "mean")
+			hz_set(&p.GraceMax, g, "max")
+			hz_set(&p.GraceSd, g, "sd")
+		}
+	}
 	if g := hz_sub(b, "INTER_TAP_GAP_MS"); g != nil {
 		p.GapEnabled = true
 		hz_set(&p.GapMin, g, "min")
@@ -162,6 +172,12 @@ func hz_check(p *hz_params) error {
 	}
 	if p.TapMin < 10 || p.TapMax <= p.TapMin || p.TapMean < p.TapMin || p.TapMean > p.TapMax || p.TapSd <= 0 {
 		return fmt.Errorf("TAP_DURATION_MS min %v mean %v max %v sigma %v", p.TapMin, p.TapMean, p.TapMax, p.TapSd)
+	}
+	if p.WheelSettleMs < 40 || p.WheelSettleMs > 1500 || p.WheelReturnMs < 30 || p.WheelReturnMs > 800 {
+		return fmt.Errorf("WHEEL_MOTION: SETTLE_MS %v (40..1500) RETURN_MS %v (30..800)", p.WheelSettleMs, p.WheelReturnMs)
+	}
+	if p.GraceMax > 0 && (p.GraceMin < 0 || p.GraceMax <= p.GraceMin || p.GraceMean < p.GraceMin || p.GraceMean > p.GraceMax || p.GraceSd <= 0 || p.GraceMax > 3000) {
+		return fmt.Errorf("WHEEL_MOTION.RELEASE_GRACE_MS min %v mean %v max %v sd %v (max 0 turns it off)", p.GraceMin, p.GraceMean, p.GraceMax, p.GraceSd)
 	}
 	if p.GapEnabled && (p.GapMin <= 0 || p.GapP50 <= p.GapMin || p.GapP95 <= p.GapP50) {
 		return fmt.Errorf("INTER_TAP_GAP_MS min %v p50 %v p95 %v", p.GapMin, p.GapP50, p.GapP95)

@@ -559,6 +559,9 @@ func (self *TouchHandler) touch_require(x int32, y int32, scale bool) int32 {
 				self.send_touch_control_pack(TouchActionRequire, int32(i), x, y)
 			}
 			logger.Debugf("touch require [%v] => (%v,%v)", i, x, y)
+			if hz_fx.enabled() {
+				hz_fx.note("down", int32(i), x, y, "")
+			}
 			return int32(i)
 		}
 	}
@@ -572,6 +575,9 @@ func (self *TouchHandler) touch_release(id int32) int32 {
 	if id != -1 {
 		self.allocated_id[int(id)] = false
 		self.send_touch_control_pack(TouchActionRelease, id, -1, -1)
+		if hz_fx.enabled() {
+			hz_fx.note("up", id, 0, 0, "")
+		}
 	}
 	return -1
 }
@@ -727,6 +733,9 @@ func (self *TouchHandler) handel_wheel_action(action int8, abs_x int32, abs_y in
 	self.wheel_lock.Lock()
 	if action == Wheel_action_release { //release
 		if self.wheel_id != -1 {
+			if hz_fx.enabled() {
+				hz_fx.note("wheel_up", self.wheel_id, self.wheel_pos_last_x, self.wheel_pos_last_y, "")
+			}
 			self.wheel_id = self.touch_release(self.wheel_id)
 		}
 	} else if action == Wheel_action_move { //move
@@ -736,6 +745,9 @@ func (self *TouchHandler) handel_wheel_action(action int8, abs_x int32, abs_y in
 				ox, oy = anchor_offset() // a thumb never lands on the same pixel twice; the held target itself stays put
 			}
 			self.wheel_id = self.touch_require(self.wheel_init_x+ox, self.wheel_init_y+oy, true)
+			if hz_fx.enabled() {
+				hz_fx.note("wheel_down", self.wheel_id, self.wheel_init_x+ox, self.wheel_init_y+oy, fmt.Sprintf("anchor=%d:%d", ox, oy))
+			}
 		}
 		self.touch_move(self.wheel_id, abs_x, abs_y, true)
 	}
@@ -770,11 +782,17 @@ func (self *TouchHandler) get_wasd_now_target() (int32, int32, int32, int32) { /
 	}
 }
 
+// wheel_send sends one wheel position and logs it for the forensics.
+func (self *TouchHandler) wheel_send(px, py, tx, ty, rx, ry int32) {
+	self.handel_wheel_action(Wheel_action_move, px, py)
+	if hz_fx.enabled() {
+		hz_fx.note("wheel_move", self.wheel_id, px, py, fmt.Sprintf("t=%d:%d r=%d:%d sh=%d", tx, ty, rx, ry, b2i(self.wasd_up_down_statues[4])))
+	}
+}
+
 func (self *TouchHandler) loop_handel_wasd_wheel() { //loop that handles the wasd mapped wheel and controls its release
 	var walker wheel_walker
-	if self.hz.Load() != nil {
-		walker.spring.k, walker.spring.c = wheel_spring_k, wheel_spring_c
-	}
+	var grace wheel_grace
 	for {
 		select {
 		case <-global_close_signal:
@@ -782,7 +800,37 @@ func (self *TouchHandler) loop_handel_wasd_wheel() { //loop that handles the was
 		default:
 			wasd_wheel_target_x, wasd_wheel_target_y, wheel_asix_x, wheel_asix_y := self.get_wasd_now_target() //get target position
 			chain, wscale := self.wheel_chain() // thumb_shape -> thumb_drift -> thumb_spring, amplitudes follow DRIFT_SCALE.WHEEL
-			if wheel_asix_x == 0 && wheel_asix_y == 0 {
+			var wm *hz_wheel_motion
+			if rt := self.hz.Load(); rt != nil {
+				wm = &rt.wm
+				if grace.on {
+					walker.spring.k, walker.spring.c = wm.rk, wm.rc // no key held: the thumb returns to the centre quickly
+				} else {
+					walker.spring.k, walker.spring.c = wm.k, wm.c
+				}
+			}
+			zero := wheel_asix_x == 0 && wheel_asix_y == 0
+			gate := grace.step(time.Now(), zero, self.wheel_id != -1, wm != nil && wm.grace_on() && chain && self.pm == nil, wm)
+			if gate.started && hz_fx.enabled() {
+				hz_fx.note("grace_start", self.wheel_id, 0, 0, fmt.Sprintf("ms=%d", grace.dur.Milliseconds()))
+			}
+			if gate.cancelled && hz_fx.enabled() {
+				hz_fx.note("grace_cancel", self.wheel_id, 0, 0, fmt.Sprintf("after_ms=%d", time.Since(grace.since).Milliseconds()))
+			}
+			if gate.state == gate_glide {
+				// The thumb is still down. It glides back to the centre and only lifts when no
+				// direction key came back within the grace, so S up then D down (a strafe flip)
+				// keeps one finger down instead of lifting it between every direction.
+				self.wasd_wheel_released = false
+				var px, py int32
+				var send bool
+				self.wheel_pos_last_x, self.wheel_pos_last_y, px, py, send = walker.tick(
+					self.wheel_pos_last_x, self.wheel_pos_last_y, self.wheel_init_x, self.wheel_init_y,
+					self.wheel_init_x, self.wheel_init_y, chain, wscale)
+				if send {
+					self.wheel_send(px, py, self.wheel_init_x, self.wheel_init_y, self.wheel_pos_last_x, self.wheel_pos_last_y)
+				}
+			} else if gate.state == gate_lift {
 				self.wasd_wheel_released = true //if the wasd target equals the wasd wheel start position the wheel counts as released
 				walker.reset()
 				self.wheel_pos_last_x = self.wheel_init_x + rand_offset()
@@ -799,7 +847,7 @@ func (self *TouchHandler) loop_handel_wasd_wheel() { //loop that handles the was
 						self.wheel_pos_last_x, self.wheel_pos_last_y, self.wheel_init_x, self.wheel_init_y,
 						wasd_wheel_target_x, wasd_wheel_target_y, chain, wscale)
 					if send {
-						self.handel_wheel_action(Wheel_action_move, px, py)
+						self.wheel_send(px, py, wasd_wheel_target_x, wasd_wheel_target_y, self.wheel_pos_last_x, self.wheel_pos_last_y)
 					}
 				} else {
 					shift_down := int32(0)
@@ -1207,6 +1255,10 @@ func (self *TouchHandler) handel_key_up_down(key_name string, up_down int32, dev
 						self.wasd_up_down_statues[i] = true
 					} else if up_down == UP {
 						self.wasd_up_down_statues[i] = false
+					}
+					if hz_fx.enabled() {
+						s := self.wasd_up_down_statues
+						hz_fx.note("key", int32(i), 0, 0, fmt.Sprintf("%s %s w=%d a=%d s=%d d=%d sh=%d", key_name, map[int32]string{DOWN: "down", UP: "up"}[up_down], b2i(s[0]), b2i(s[1]), b2i(s[2]), b2i(s[3]), b2i(s[4])))
 					}
 					return
 				}

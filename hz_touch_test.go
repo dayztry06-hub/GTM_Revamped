@@ -485,7 +485,7 @@ func hold_w(secs float64, scale float64, old_gating bool) (ts, ys []float64) {
 	const cx, cy, rng = int32(300), int32(800), int32(180)
 	var w wheel_walker
 	if !old_gating { // commit 5 had the stock underdamped pair
-		w.spring.k, w.spring.c = wheel_spring_k, wheel_spring_c
+		w.spring.k, w.spring.c = wheel_spring_for(wheel_settle_ms)
 	}
 	lx, ly := cx+3, cy-4 // wheel_pos_last after a release: init + rand_offset
 	tx, ty := cx, cy-rng
@@ -502,7 +502,7 @@ func hold_w(secs float64, scale float64, old_gating bool) (ts, ys []float64) {
 		} else {
 			// the loop of commit 5: shape every tick, but the ramp, drift and spring
 			// only while the ramp position differs from the shaped target
-			sx, sy := w.shape.apply(cx, cy, tx, ty)
+			sx, sy := w.shape.apply(cx, cy, tx, ty, scale)
 			if lx != sx || ly != sy {
 				lx, ly = update_wheel_xy(lx, ly, sx, sy)
 				dx, dy := w.drift.step(scale)
@@ -611,7 +611,7 @@ func TestHzWheelWalkerBeatsOldGating(t *testing.T) {
 // following the target and sends only on output change.
 func TestHzWheelWalkerTransitions(t *testing.T) {
 	var w wheel_walker
-	w.spring.k, w.spring.c = wheel_spring_k, wheel_spring_c
+	w.spring.k, w.spring.c = wheel_spring_for(wheel_settle_ms)
 	const cx, cy, rng = int32(300), int32(800), int32(180)
 	lx, ly := cx, cy
 	sent := 0
@@ -628,7 +628,7 @@ func TestHzWheelWalkerTransitions(t *testing.T) {
 				sent++
 			}
 		}
-		if math.Hypot(float64(px-s.tx), float64(py-s.ty)) > 7 { // thumb_shape rotates the aim by up to 1.8 degrees
+		if math.Hypot(float64(px-s.tx), float64(py-s.ty)) > 4.5 { // thumb_shape moves the aim sideways by up to shape_lat_limit*scale px
 			t.Errorf("segment to %d,%d ended at %d,%d", s.tx, s.ty, px, py)
 		}
 	}

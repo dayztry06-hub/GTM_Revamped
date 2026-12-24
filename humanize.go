@@ -10,27 +10,34 @@ import (
 // All three centre on the held target, never on the stick centre.
 const (
 	shape_theta   = 0.004
-	shape_r_sigma = 0.008   // px per tick of radial wander, stationary sd = sigma/sqrt(2*theta) = 0.09 px
-	shape_r_mean  = 0.1     // px the held position sits short of the full target distance
-	shape_r_limit = 0.25    // px, hard bound of that shortfall (the full target distance is the other bound)
-	shape_a_sigma = 0.00156 // stationary sd ~1.0 deg
-	shape_a_limit = 0.0314  // 1.8 deg
+	shape_r_sigma = 0.008 // px per tick of radial wander, stationary sd = sigma/sqrt(2*theta) = 0.09 px
+	shape_r_mean  = 0.1   // px the held position sits short of the full target distance
+	shape_r_limit = 0.25  // px, hard bound of that shortfall (the full target distance is the other bound)
+	// Sideways wander of the held aim, in pixels and not in degrees. It used to
+	// be an angle (sd 1 deg, bound 1.8 deg): at the 282 px sprint range that is
+	// sd 4.9 px, bound 9 px, and DRIFT_SCALE did not touch it. Now it is the same
+	// few pixels at every range and follows DRIFT_SCALE.WHEEL.
+	shape_lat_sd    = 0.8 // px, stationary sd at DRIFT_SCALE 1
+	shape_lat_limit = 2.0 // px, hard bound at DRIFT_SCALE 1
 )
 
 type thumb_shape struct {
-	s, a float64 // s: radial shortfall in px (>= 0), a: angle in rad
-	init bool
+	s, lat float64 // s: radial shortfall in px (>= 0), lat: sideways offset in px
+	init   bool
 }
 
-func (s *thumb_shape) apply(ix, iy, tx, ty int32) (int32, int32) {
+// apply returns where the held aim sits. scale is DRIFT_SCALE.WHEEL: it scales
+// the sideways wander and its bound (0 holds the exact line).
+func (s *thumb_shape) apply(ix, iy, tx, ty int32, scale float64) (int32, int32) {
 	if !s.init {
 		s.s = shape_r_mean
 		s.init = true
 	}
 	s.s += -shape_theta*(s.s-shape_r_mean) + shape_r_sigma*rand.NormFloat64()
-	s.a += -shape_theta*s.a + shape_a_sigma*rand.NormFloat64()
+	s.lat += -shape_theta*s.lat + scale*shape_lat_sd*math.Sqrt(2*shape_theta)*rand.NormFloat64()
 	s.s = math.Max(0, math.Min(shape_r_limit, s.s))
-	s.a = math.Max(-shape_a_limit, math.Min(shape_a_limit, s.a))
+	lim := shape_lat_limit * scale
+	s.lat = math.Max(-lim, math.Min(lim, s.lat))
 	dx, dy := float64(tx-ix), float64(ty-iy)
 	l := math.Hypot(dx, dy)
 	if l == 0 {
@@ -40,9 +47,8 @@ func (s *thumb_shape) apply(ix, iy, tx, ty int32) (int32, int32) {
 	if l > 4 {
 		r = 1 - s.s/l // the radial wander is a few pixels, not a share of the distance
 	}
-	c, sn := math.Cos(s.a), math.Sin(s.a)
-	nx := (dx*c - dy*sn) * r
-	ny := (dx*sn + dy*c) * r
+	nx := dx*r - dy/l*s.lat // (-dy, dx)/l is the unit vector across the aim
+	ny := dy*r + dx/l*s.lat
 	return ix + int32(math.Round(nx)), iy + int32(math.Round(ny))
 }
 
@@ -63,6 +69,18 @@ type thumb_spring struct {
 }
 
 func (s *thumb_spring) reset() { s.init = false }
+
+// seed starts the spring at the point where the touch landed. Without it the
+// first follow adopts the first ramp step, up to 60 px away, and the first frame
+// after a touch down jumps that far in 4 ms.
+func (s *thumb_spring) seed(x, y int32) {
+	if s.init {
+		return
+	}
+	s.x, s.y, s.vx, s.vy = float64(x), float64(y), 0, 0
+	s.ax, s.ay, s.still = float64(x), float64(y), 0
+	s.init = true
+}
 
 // follow moves one tick towards the target. scale multiplies the noise and the
 // bound (DRIFT_SCALE.WHEEL).
@@ -109,12 +127,19 @@ const wheel_step_val = int32(60)
 
 // The stock spring (k 0.0016, c 0.045 per tick) has damping ratio 0.56: it
 // swings 13 px past a 180 px target and back to 2 px short of it before it
-// settles. With the humanizer on the wheel uses a critically damped pair of the
-// same character: no overshoot, no undershoot, 98.5% of the distance in 0.33 s.
+// settles. With the humanizer on the wheel uses a critically damped pair
+// instead: no overshoot, no undershoot. wheel_spring_for turns "98.5% of the
+// distance after ms" into that pair (4 ms ticks). Commit 6 used 400 ms, which
+// felt slow; the defaults are UNCALIBRATED until a joystick capture is analysed.
 const (
-	wheel_spring_k = 0.0036
-	wheel_spring_c = 0.12 // 2*sqrt(k)
+	wheel_settle_ms = 180.0 // held direction: time to 98.5% of the distance
+	wheel_return_ms = 110.0 // no key held (release grace): time back to the centre
 )
+
+func wheel_spring_for(ms float64) (k, c float64) {
+	w := 6.15 / (ms / 4.0) // 1-(1+wt)e^-wt = 0.985 at wt = 6.15
+	return w * w, 2 * w
+}
 
 func update_wheel_xy(last_x, last_y, target_x, target_y int32) (int32, int32) {
 	if last_x == target_x && last_y == target_y {
@@ -153,7 +178,7 @@ func (w *wheel_walker) reset() {
 // the previously sent one.
 func (w *wheel_walker) tick(last_x, last_y, init_x, init_y, target_x, target_y int32, chain bool, scale float64) (nx, ny, px, py int32, send bool) {
 	if chain {
-		target_x, target_y = w.shape.apply(init_x, init_y, target_x, target_y)
+		target_x, target_y = w.shape.apply(init_x, init_y, target_x, target_y, scale)
 	}
 	nx, ny = update_wheel_xy(last_x, last_y, target_x, target_y)
 	if !chain {
@@ -162,6 +187,7 @@ func (w *wheel_walker) tick(last_x, last_y, init_x, init_y, target_x, target_y i
 		return nx, ny, nx, ny, send
 	}
 	dx, dy := w.drift.step(scale)
+	w.spring.seed(last_x, last_y)
 	px, py = w.spring.follow(nx+dx, ny+dy, scale)
 	send = !w.have || px != w.px || py != w.py
 	w.px, w.py, w.have = px, py, true

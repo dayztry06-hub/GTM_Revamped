@@ -60,6 +60,13 @@ type hz_params struct {
 	// repeat taps (auto fire) from the real inter-touch gap distribution
 	GapEnabled             bool
 	GapMin, GapP50, GapP95 float64
+	// WASD wheel motion (UNCALIBRATED until a joystick capture is analysed):
+	// time to 98.5% of the held distance, time back to the centre when no key is
+	// held, and the release grace: how long a wheel touch stays down after the
+	// last direction key went up, so a strafe flip keeps the same finger down.
+	// GraceMax 0 turns the grace off.
+	WheelSettleMs, WheelReturnMs           float64
+	GraceMin, GraceMean, GraceMax, GraceSd float64
 }
 
 // hz_competitive_classes are the drift budgets: slow, mean-reverting, hard
@@ -105,6 +112,8 @@ func hz_default_params() hz_params {
 		FloorMs: 150, FloorDelayMin: 50, FloorDelayMax: 150,
 		ClockEpsMs: 2, ClockDitherMin: 2, ClockDitherMax: 6,
 		GapMin: 50, GapP50: 183, GapP95: 1651,
+		WheelSettleMs: wheel_settle_ms, WheelReturnMs: wheel_return_ms,
+		GraceMin: 90, GraceMean: 170, GraceMax: 400, GraceSd: 55,
 	}
 }
 

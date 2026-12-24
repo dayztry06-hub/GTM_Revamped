@@ -63,6 +63,13 @@
                 "WHEEL": 0.3,
                 "DRAG": 1.0
             },
+            "WHEEL_MOTION": {
+                "SETTLE_MS": 180,
+                "RETURN_MS": 110,
+                "RELEASE_GRACE_MS": {"min": 90, "mean": 170, "max": 400, "sd": 55}
+            },
+            "FORENSIC": true,
+            "FORENSIC_MAX_MB": 40,
             "SEED": 0
         },
         "KEY_MAPS": {
