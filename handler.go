@@ -45,6 +45,7 @@ type TouchHandler struct {
 	view_speed_y            int32                //view speed along y
 	rs_speed_x              float64
 	rs_speed_y              float64
+	wheel_land_x, wheel_land_y int32 //where the last wheel touch really landed (anchor included)
 	wheel_init_x            int32 //initial x of the left stick mapping
 	wheel_init_y            int32 //initial y of the left stick mapping
 	wheel_range             int32 //x axis range of the left stick
@@ -107,6 +108,7 @@ var UDF map[int32](string) = map[int32](string){
 
 const (
 	Wheel_action_move    int8 = 1
+	Wheel_action_land    int8 = 2 // puts the touch down at the anchor and does not move it
 	Wheel_action_release int8 = 0
 )
 
@@ -738,18 +740,21 @@ func (self *TouchHandler) handel_wheel_action(action int8, abs_x int32, abs_y in
 			}
 			self.wheel_id = self.touch_release(self.wheel_id)
 		}
-	} else if action == Wheel_action_move { //move
+	} else if action == Wheel_action_move || action == Wheel_action_land { //move
 		if self.wheel_id == -1 { //if there was no press before the move
 			ox, oy := int32(0), int32(0)
 			if self.hz.Load() != nil {
 				ox, oy = anchor_offset() // a thumb never lands on the same pixel twice; the held target itself stays put
 			}
 			self.wheel_id = self.touch_require(self.wheel_init_x+ox, self.wheel_init_y+oy, true)
+			self.wheel_land_x, self.wheel_land_y = self.wheel_init_x+ox, self.wheel_init_y+oy
 			if hz_fx.enabled() {
 				hz_fx.note("wheel_down", self.wheel_id, self.wheel_init_x+ox, self.wheel_init_y+oy, fmt.Sprintf("anchor=%d:%d", ox, oy))
 			}
 		}
-		self.touch_move(self.wheel_id, abs_x, abs_y, true)
+		if action == Wheel_action_move {
+			self.touch_move(self.wheel_id, abs_x, abs_y, true)
+		}
 	}
 	self.wheel_lock.Unlock()
 }
@@ -799,19 +804,47 @@ type hz_wheel_frame struct {
 	extra          string
 }
 
+// wheel_fall sends the falling TOUCH_MAJOR frames of a real thumb coming off the glass: four
+// frames on the panel grid at the position it left from, then the caller releases the touch.
+func (self *TouchHandler) wheel_fall(f hz_wheel_frame, hz float64) {
+	a := hz_attrs.Load()
+	if a == nil || self.wheel_id == -1 {
+		return
+	}
+	if hz <= 0 {
+		hz = wheel_frame_hz
+	}
+	period := time.Duration(float64(time.Second) / hz)
+	next := time.Now()
+	for k := 0; k < hz_down_frames; k++ {
+		next = next.Add(period)
+		hz_wait(next, true)
+		if self.wheel_id == -1 {
+			return
+		}
+		m := a.fall(self.wheel_id, k)
+		self.hz_move(self.wheel_id, float64(f.px), float64(f.py), m)
+		if hz_fx.enabled() {
+			hz_fx.note("wheel_fall", self.wheel_id, f.px, f.py, fmt.Sprintf("k=%d major=%d", k, m))
+		}
+	}
+	hz_wait(next.Add(period), true)
+}
+
 func (self *TouchHandler) loop_handel_wasd_wheel() { //loop that handles the wasd mapped wheel and controls its release
 	var walker wheel_walker
 	var grace wheel_grace
 	var hold_tx, hold_ty int32 // last held direction target, where a thumb that stopped pushing stays
 	var clk hz_frame_clock
-	var pend hz_wheel_frame
+	var pend, last_frame hz_wheel_frame
+	var dwell_until time.Time // a new touch stays on its landing point until then
 	next_phys := time.Now()
 	// emit reports a new position. Without FRAME_HZ it goes out at once (every 4 ms tick it
 	// changed); with it the frame grid below sends the newest one, and the landing frame
 	// goes out at once and starts the grid.
 	emit := func(wm *hz_wheel_motion, f hz_wheel_frame) {
 		f.ok = true
-		pend = f
+		pend, last_frame = f, f
 		if wm == nil || wm.frame_hz <= 0 {
 			self.wheel_send(f.px, f.py, f.tx, f.ty, f.rx, f.ry, f.extra)
 			return
@@ -878,16 +911,40 @@ func (self *TouchHandler) loop_handel_wasd_wheel() { //loop that handles the was
 				self.wasd_wheel_released = false
 				hold_tx, hold_ty = wasd_wheel_target_x, wasd_wheel_target_y
 				if self.pm == nil {
-					// every 4 ms tick: ramp towards the target, then the thumb chain. The spring
-					// has to be integrated on every tick, not only while the target changes,
-					// otherwise it stalls wherever it was when the ramp arrived.
-					var px, py int32
-					var send bool
-					self.wheel_pos_last_x, self.wheel_pos_last_y, px, py, send = walker.tick(
-						self.wheel_pos_last_x, self.wheel_pos_last_y, self.wheel_init_x, self.wheel_init_y,
-						wasd_wheel_target_x, wasd_wheel_target_y, chain, wscale)
-					if send {
-						emit(wm, hz_wheel_frame{px: px, py: py, tx: wasd_wheel_target_x, ty: wasd_wheel_target_y, rx: self.wheel_pos_last_x, ry: self.wheel_pos_last_y, extra: "g=hold " + walker.dbg()})
+					now := time.Now()
+					if wm != nil && wm.dwell > 0 && chain && !zero && self.wheel_id == -1 {
+						// A real touch lands and stays on the same pixel for about 83 ms (the panel
+						// holds a new contact still) before it moves. Put it down, keep it there,
+						// and let the frame grid send its frames (only TOUCH_MAJOR changes).
+						self.handel_wheel_action(Wheel_action_land, self.wheel_init_x, self.wheel_init_y)
+						if self.wheel_id != -1 {
+							self.wheel_pos_last_x, self.wheel_pos_last_y = self.wheel_land_x, self.wheel_land_y
+							walker.reset()
+							dwell_until = now.Add(wm.sample_dwell())
+							f := hz_wheel_frame{ok: true, px: self.wheel_land_x, py: self.wheel_land_y, tx: wasd_wheel_target_x, ty: wasd_wheel_target_y, rx: self.wheel_land_x, ry: self.wheel_land_y, extra: "g=land"}
+							pend, last_frame = f, f
+							if wm.frame_hz > 0 {
+								clk.start(now, wm.frame_hz)
+							}
+							if hz_fx.enabled() {
+								hz_fx.note("wheel_land", self.wheel_id, self.wheel_land_x, self.wheel_land_y, fmt.Sprintf("dwell_ms=%d", dwell_until.Sub(now).Milliseconds()))
+							}
+						}
+					}
+					if now.Before(dwell_until) && self.wheel_id != -1 {
+						// still on the landing point
+					} else {
+						// every 4 ms tick: ramp towards the target, then the thumb chain. The spring
+						// has to be integrated on every tick, not only while the target changes,
+						// otherwise it stalls wherever it was when the ramp arrived.
+						var px, py int32
+						var send bool
+						self.wheel_pos_last_x, self.wheel_pos_last_y, px, py, send = walker.tick(
+							self.wheel_pos_last_x, self.wheel_pos_last_y, self.wheel_init_x, self.wheel_init_y,
+							wasd_wheel_target_x, wasd_wheel_target_y, chain, wscale)
+						if send {
+							emit(wm, hz_wheel_frame{px: px, py: py, tx: wasd_wheel_target_x, ty: wasd_wheel_target_y, rx: self.wheel_pos_last_x, ry: self.wheel_pos_last_y, extra: "g=hold " + walker.dbg()})
+						}
 					}
 				} else {
 					shift_down := int32(0)
@@ -913,6 +970,10 @@ func (self *TouchHandler) loop_handel_wasd_wheel() { //loop that handles the was
 				}
 			}
 			if self.wheel_id != -1 && self.wasd_wheel_released && self.ls_wheel_released {
+				if wm != nil && wm.fall && last_frame.ok {
+					clk.stop()
+					self.wheel_fall(last_frame, wm.frame_hz)
+				}
 				self.handel_wheel_action(Wheel_action_release, -1, -1) //wheel is currently down and both flags are released, so release it
 			}
 			// next 4 ms physics tick. The deadline is kept, so the ticks stay 4 ms apart instead

@@ -21,17 +21,38 @@ type hz_wheel_motion struct {
 	gmin, gmean, gmax, gsd float64
 	tau, tau2, mix         float64
 	frame_hz               float64
-	glide                  bool
+	dwell                  float64
+	glide, fall            bool
 }
 
 func hz_new_wheel_motion(p hz_params) hz_wheel_motion {
-	m := hz_wheel_motion{gmin: p.GraceMin, gmean: p.GraceMean, gmax: p.GraceMax, gsd: p.GraceSd, tau: p.WheelRiseTauMs, tau2: p.WheelTailMs, mix: p.WheelTailMix, frame_hz: p.WheelFrameHz, glide: p.ReleaseGlide}
+	m := hz_wheel_motion{gmin: p.GraceMin, gmean: p.GraceMean, gmax: p.GraceMax, gsd: p.GraceSd, tau: p.WheelRiseTauMs, tau2: p.WheelTailMs, mix: p.WheelTailMix, frame_hz: p.WheelFrameHz, dwell: p.WheelLandDwell, glide: p.ReleaseGlide, fall: p.ReleaseFall}
 	m.k, m.c = wheel_spring_for(p.WheelSettleMs)
 	m.rk, m.rc = wheel_spring_for(p.WheelReturnMs)
 	return m
 }
 
 func (m *hz_wheel_motion) grace_on() bool { return m.gmax > 0 }
+
+// hz_land_dwell_ms are the deciles (0..100%) of the time a real thumb stayed on the exact
+// landing pixel before it moved 8 px, 109 stick touches of a 300 s capture in the game. Most
+// of them sit on 83 ms (ten frames of the panel); the panel holds a new touch still.
+var hz_land_dwell_ms = [11]float64{17, 50, 58, 66, 83, 83.3, 83.3, 83.5, 83.5, 92, 233}
+
+// sample_dwell draws how long a new stick touch stays on its landing point.
+func (m *hz_wheel_motion) sample_dwell() time.Duration {
+	if m.dwell <= 0 {
+		return 0
+	}
+	u := rand.Float64() * 10
+	i := int(u)
+	if i > 9 {
+		i = 9
+	}
+	f := u - float64(i)
+	v := hz_land_dwell_ms[i] + (hz_land_dwell_ms[i+1]-hz_land_dwell_ms[i])*f
+	return time.Duration(v * m.dwell * float64(time.Millisecond))
+}
 
 // sample_grace draws one grace length, truncated normal in ms.
 func (m *hz_wheel_motion) sample_grace() time.Duration {

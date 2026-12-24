@@ -75,7 +75,12 @@ type hz_params struct {
 	// WheelFrameHz: the held stick contact reports at this rate, a frame every 1/Hz s even when
 	// nothing moved, like a panel scan (0 = send only when the position changes, every 4 ms tick).
 	WheelTailMs, WheelTailMix, WheelFrameHz float64
-	ReleaseGlide                            bool
+	// WheelLandDwell scales the time a new stick touch stays exactly where it landed before it
+	// moves (0 = off, 1 = the measured real distribution, median 83 ms). ReleaseFall: the last
+	// frames before a stick touch lifts carry the falling TOUCH_MAJOR of a real thumb.
+	WheelLandDwell float64
+	ReleaseGlide   bool
+	ReleaseFall    bool
 }
 
 // hz_competitive_classes are the drift budgets: slow, mean-reverting, hard
@@ -121,7 +126,7 @@ func hz_default_params() hz_params {
 		FloorMs: 150, FloorDelayMin: 50, FloorDelayMax: 150,
 		ClockEpsMs: 2, ClockDitherMin: 2, ClockDitherMax: 6,
 		GapMin: 50, GapP50: 183, GapP95: 1651,
-		WheelSettleMs: wheel_settle_ms, WheelReturnMs: wheel_return_ms, WheelRiseTauMs: wheel_rise_tau_ms, WheelTailMs: wheel_tail_tau_ms, WheelTailMix: wheel_tail_mix, WheelFrameHz: wheel_frame_hz,
+		WheelSettleMs: wheel_settle_ms, WheelReturnMs: wheel_return_ms, WheelRiseTauMs: wheel_rise_tau_ms, WheelTailMs: wheel_tail_tau_ms, WheelTailMix: wheel_tail_mix, WheelFrameHz: wheel_frame_hz, WheelLandDwell: 1, ReleaseFall: true,
 		GraceMin: 90, GraceMean: 170, GraceMax: 400, GraceSd: 55,
 	}
 }
@@ -386,8 +391,9 @@ type hz_slot_attrs struct {
 	r  *hz_rng
 	p  hz_params
 	s  [16]struct {
-		g  *hz_touch_gen
-		t0 time.Time
+		g    *hz_touch_gen
+		t0   time.Time
+		last int32
 	}
 }
 
@@ -407,7 +413,27 @@ func (a *hz_slot_attrs) value(id int32, fresh bool) int32 {
 		st.g = hz_new_touch_gen(r, &a.p, hz_sample_plan(r, &a.p, a.p.Wheel, 1, -1), a.p.Wheel, false)
 		st.t0 = time.Now()
 	}
-	return int32(math.Round(st.g.eval(float64(time.Since(st.t0)) / 1e6)))
+	st.last = int32(math.Round(st.g.eval(float64(time.Since(st.t0)) / 1e6)))
+	return st.last
+}
+
+// fall is the TOUCH_MAJOR of falling frame k (0..hz_down_frames-1) of a touch that is about to
+// lift: the last level it had times the share this touch drew for that frame.
+func (a *hz_slot_attrs) fall(id int32, k int) int32 {
+	if id < 0 || int(id) >= len(a.s) || k < 0 || k >= hz_down_frames {
+		return 1
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	st := &a.s[id]
+	if st.g == nil || st.last <= 0 {
+		return 1
+	}
+	v := int32(math.Round(float64(st.last) * st.g.pl.down[k]))
+	if v < 1 {
+		v = 1
+	}
+	return v
 }
 
 // hz_attrs is set by the handler when the humanizer is enabled.

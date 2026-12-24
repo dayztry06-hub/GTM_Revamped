@@ -143,6 +143,10 @@ func hz_apply_config(p *hz_params, b map[string]any, legacy *[]string) {
 		hz_set(&p.WheelTailMs, wm, "RISE_TAIL_MS")
 		hz_set(&p.WheelTailMix, wm, "RISE_TAIL_MIX")
 		hz_set(&p.WheelFrameHz, wm, "FRAME_HZ")
+		hz_set(&p.WheelLandDwell, wm, "LAND_DWELL_SCALE")
+		if v, ok := wm["RELEASE_FALL"].(bool); ok {
+			p.ReleaseFall = v
+		}
 		if s, ok := wm["RELEASE"].(string); ok {
 			p.ReleaseGlide = s == "glide"
 		}
@@ -188,6 +192,9 @@ func hz_check(p *hz_params) error {
 	}
 	if p.WheelTailMix < 0 || p.WheelTailMix > 1 || (p.WheelTailMix > 0 && (p.WheelTailMs < 20 || p.WheelTailMs > 1500)) {
 		return fmt.Errorf("WHEEL_MOTION: RISE_TAIL_MIX %v (0..1) RISE_TAIL_MS %v (20..1500)", p.WheelTailMix, p.WheelTailMs)
+	}
+	if p.WheelLandDwell < 0 || p.WheelLandDwell > 3 {
+		return fmt.Errorf("WHEEL_MOTION: LAND_DWELL_SCALE %v (0 = off, up to 3)", p.WheelLandDwell)
 	}
 	if p.WheelFrameHz != 0 && (p.WheelFrameHz < 30 || p.WheelFrameHz > 480) {
 		return fmt.Errorf("WHEEL_MOTION: FRAME_HZ %v (0 = off, or 30..480)", p.WheelFrameHz)

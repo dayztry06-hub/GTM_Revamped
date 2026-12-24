@@ -245,10 +245,10 @@ func TestHzGlideToCentre(t *testing.T) {
 
 func TestHzWheelMotionConfig(t *testing.T) {
 	p, _, err := hz_build_params("competitive", nil, map[string]any{"WHEEL_MOTION": map[string]any{
-		"SETTLE_MS": 150.0, "RETURN_MS": 90.0, "RISE_TAU_MS": 120.0, "RELEASE": "glide", "RISE_TAIL_MS": 200.0, "RISE_TAIL_MIX": 0.3, "FRAME_HZ": 144.0,
+		"SETTLE_MS": 150.0, "RETURN_MS": 90.0, "RISE_TAU_MS": 120.0, "RELEASE": "glide", "RISE_TAIL_MS": 200.0, "RISE_TAIL_MIX": 0.3, "FRAME_HZ": 144.0, "LAND_DWELL_SCALE": 2.0, "RELEASE_FALL": false,
 		"RELEASE_GRACE_MS": map[string]any{"min": 60.0, "mean": 120.0, "max": 300.0, "sd": 40.0},
 	}})
-	if err != nil || p.WheelSettleMs != 150 || p.WheelReturnMs != 90 || p.WheelRiseTauMs != 120 || !p.ReleaseGlide || p.WheelTailMs != 200 || p.WheelTailMix != 0.3 || p.WheelFrameHz != 144 || p.GraceMin != 60 || p.GraceMean != 120 || p.GraceMax != 300 || p.GraceSd != 40 {
+	if err != nil || p.WheelSettleMs != 150 || p.WheelReturnMs != 90 || p.WheelRiseTauMs != 120 || !p.ReleaseGlide || p.WheelTailMs != 200 || p.WheelTailMix != 0.3 || p.WheelFrameHz != 144 || p.WheelLandDwell != 2 || p.ReleaseFall || p.GraceMin != 60 || p.GraceMean != 120 || p.GraceMax != 300 || p.GraceSd != 40 {
 		t.Fatalf("config not applied: %v %+v", err, p)
 	}
 	if p, _, err = hz_build_params("competitive", nil, map[string]any{"WHEEL_MOTION": map[string]any{
@@ -263,6 +263,8 @@ func TestHzWheelMotionConfig(t *testing.T) {
 		{"RISE_TAIL_MIX": 1.5},
 		{"RISE_TAIL_MIX": 0.5, "RISE_TAIL_MS": 5.0},
 		{"FRAME_HZ": 10.0},
+		{"LAND_DWELL_SCALE": -1.0},
+		{"LAND_DWELL_SCALE": 9.0},
 		{"FRAME_HZ": 5000.0},
 		{"RETURN_MS": 5000.0},
 		{"RELEASE_GRACE_MS": map[string]any{"min": 300.0, "mean": 200.0, "max": 100.0, "sd": 10.0}},
@@ -599,5 +601,70 @@ func TestHzRiseTailBeatsSingleLag(t *testing.T) {
 	t.Logf("worst gap to the real rise: single lag %.3f, lag + tail %.3f", single, two)
 	if two >= single || two > 0.03 {
 		t.Errorf("lag + tail %.3f is not better than the single lag %.3f", two, single)
+	}
+}
+
+func TestHzLandDwellMatchesReal(t *testing.T) {
+	p, _, err := hz_build_params("competitive", nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := hz_new_wheel_motion(p)
+	var d []float64
+	for i := 0; i < 4000; i++ {
+		d = append(d, float64(m.sample_dwell())/1e6)
+	}
+	p50, p25, p90 := hz_pct(d, 0.5), hz_pct(d, 0.25), hz_pct(d, 0.9)
+	t.Logf("landing dwell p25 %.0f p50 %.0f p90 %.0f ms (real 58 / 83 / 84-92)", p25, p50, p90)
+	if p50 < 78 || p50 > 88 || p25 < 55 || p25 > 70 || p90 > 100 {
+		t.Errorf("dwell quantiles off: %v %v %v", p25, p50, p90)
+	}
+	for _, v := range d {
+		if v < 16 || v > 234 {
+			t.Fatalf("dwell %v outside the measured range", v)
+		}
+	}
+	m.dwell = 0
+	if m.sample_dwell() != 0 {
+		t.Error("dwell scale 0 must turn the dwell off")
+	}
+	m.dwell = 2
+	if v := float64(m.sample_dwell()) / 1e6; v < 30 {
+		t.Errorf("scale 2 gave %v ms", v)
+	}
+}
+
+func TestHzReleaseFallShape(t *testing.T) {
+	p, _, err := hz_build_params("competitive", nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := hz_new_slot_attrs(7, p)
+	var sum [hz_down_frames]float64
+	n := 0
+	for i := 0; i < 200; i++ {
+		lvl := a.value(0, true)
+		if lvl < 4 {
+			continue
+		}
+		for k := 0; k < hz_down_frames; k++ {
+			v := a.fall(0, k)
+			if v < 1 || float64(v) > float64(lvl)*1.3+1 {
+				t.Fatalf("fall frame %d = %d for level %d", k, v, lvl)
+			}
+			sum[k] += float64(v) / float64(lvl)
+		}
+		n++
+	}
+	var sh [hz_down_frames]float64
+	for k := range sum {
+		sh[k] = sum[k] / float64(n)
+	}
+	t.Logf("fall shares of the level: %.2f %.2f %.2f %.2f (real frames before a lift: 12.1 11.5 10.5 8.4 4.8)", sh[0], sh[1], sh[2], sh[3])
+	if !(sh[0] > sh[1] && sh[1] > sh[2]) || sh[2] > 0.6 || sh[0] < 0.75 {
+		t.Errorf("fall does not fall like the real thumb: %v", sh)
+	}
+	if a.fall(99, 0) != 1 || a.fall(0, 9) != 1 {
+		t.Error("bad ids must give the floor value")
 	}
 }

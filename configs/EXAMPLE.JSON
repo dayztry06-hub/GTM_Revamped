@@ -68,7 +68,9 @@
                 "RISE_TAU_MS": 30,
                 "RISE_TAIL_MS": 110,
                 "RISE_TAIL_MIX": 0.6,
-                "FRAME_HZ": 165,
+                "FRAME_HZ": 120,
+                "LAND_DWELL_SCALE": 1,
+                "RELEASE_FALL": true,
                 "RELEASE": "stay",
                 "RETURN_MS": 30,
                 "RELEASE_GRACE_MS": {"min": 90, "mean": 170, "max": 400, "sd": 55}

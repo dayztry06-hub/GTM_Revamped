@@ -138,7 +138,7 @@ const (
 	wheel_rise_tau_ms = 30.0  // fast part of the stick rise, fitted with the tail below to the real sprint pushes
 	wheel_tail_tau_ms = 110.0 // slow part of the rise
 	wheel_tail_mix    = 0.6   // share of the output that follows the slow part
-	wheel_frame_hz    = 165.0 // report rate of the held stick contact. PROVISIONAL: 120 Hz measured idle in Termux, 165 Hz is the panel mode in a game; set from an in-game capture
+	wheel_frame_hz    = 120.0 // report rate of the held stick contact: measured 120.0 Hz in the game too (300 s of play, 99.9% of 18k gaps at 8.33 ms, display mode 120 Hz)
 )
 
 func wheel_spring_for(ms float64) (k, c float64) {
