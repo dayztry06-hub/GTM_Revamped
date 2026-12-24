@@ -153,6 +153,8 @@ func hz_apply_config(p *hz_params, b map[string]any, legacy *[]string) {
 		hz_set(&p.WheelLandSpread, wm, "LAND_SPREAD")
 		hz_set(&p.ReleaseCarry, wm, "LIFT_CARRY")
 		hz_set(&p.WheelReachJitter, wm, "REACH_JITTER")
+		hz_set(&p.WheelPathScale, wm, "PATH_SCALE")
+		hz_set(&p.WheelPathLean, wm, "PATH_LEAN_DEG")
 		if s, ok := wm["RELEASE"].(string); ok {
 			p.ReleaseGlide = s == "glide"
 		}
@@ -204,6 +206,9 @@ func hz_check(p *hz_params) error {
 	}
 	if p.WheelLandSpread < 0 || p.WheelLandSpread > 1.5 || p.ReleaseCarry < 0 || p.ReleaseCarry > 2 || p.WheelReachJitter < 0 || p.WheelReachJitter > 0.1 {
 		return fmt.Errorf("WHEEL_MOTION: LAND_SPREAD %v (0..1.5) LIFT_CARRY %v (0..2) REACH_JITTER %v (0..0.1)", p.WheelLandSpread, p.ReleaseCarry, p.WheelReachJitter)
+	}
+	if p.WheelPathScale < 0 || p.WheelPathScale > 2 || p.WheelPathLean < 0 || p.WheelPathLean > 10 {
+		return fmt.Errorf("WHEEL_MOTION: PATH_SCALE %v (0 = off, up to 2) PATH_LEAN_DEG %v (0..10)", p.WheelPathScale, p.WheelPathLean)
 	}
 	if p.WheelFrameHz != 0 && (p.WheelFrameHz < 30 || p.WheelFrameHz > 480) {
 		return fmt.Errorf("WHEEL_MOTION: FRAME_HZ %v (0 = off, or 30..480)", p.WheelFrameHz)

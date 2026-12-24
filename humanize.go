@@ -169,6 +169,7 @@ type wheel_walker struct {
 	shape  thumb_shape
 	drift  thumb_drift
 	spring thumb_spring
+	path   hz_thumb_path // thumb aim error and curved moves (PATH_SCALE)
 	px, py int32
 	fx, fy float64 // the last position before the rounding
 	have   bool
@@ -222,7 +223,16 @@ func (w *wheel_walker) dbg() string {
 	return fmt.Sprintf("st=%d:%d dr=%d:%d v=%.2f:%.2f", w.st_x, w.st_y, w.dr_x, w.dr_y, w.spring.vx, w.spring.vy)
 }
 
+// hz_lag_alpha is the step of a first order lag whose time constant is m times longer.
+func hz_lag_alpha(alpha, m float64) float64 {
+	if m == 1 || alpha <= 0 || alpha >= 1 {
+		return alpha
+	}
+	return 1 - math.Pow(1-alpha, 1/m)
+}
+
 func (w *wheel_walker) reset() {
+	w.path.reset()
 	w.spring.reset()
 	w.have = false
 	w.lseed = false
@@ -235,9 +245,21 @@ func (w *wheel_walker) reset() {
 func (w *wheel_walker) tick(last_x, last_y, init_x, init_y, target_x, target_y int32, chain bool, scale float64) (nx, ny, px, py int32, send bool) {
 	if chain {
 		target_x, target_y = w.shape.apply(init_x, init_y, target_x, target_y, scale)
+		target_x, target_y = w.path.aim(init_x, init_y, target_x, target_y)
 	}
 	w.st_x, w.st_y = target_x, target_y
 	nx, ny = update_wheel_xy(last_x, last_y, target_x, target_y)
+	sp := 1.0
+	if chain {
+		lpx, lpy := float64(last_x), float64(last_y)
+		if w.lseed {
+			lpx, lpy = w.lx, w.ly
+			if w.lseed2 {
+				lpx, lpy = (1-w.mix)*w.lx+w.mix*w.l2x, (1-w.mix)*w.ly+w.mix*w.l2y
+			}
+		}
+		sp = w.path.move(init_x, init_y, lpx, lpy, target_x, target_y)
+	}
 	if !chain {
 		send = !w.have || nx != w.px || ny != w.py
 		w.px, w.py, w.have = nx, ny, true
@@ -252,18 +274,22 @@ func (w *wheel_walker) tick(last_x, last_y, init_x, init_y, target_x, target_y i
 		if !w.lseed {
 			w.lx, w.ly, w.lseed = float64(last_x), float64(last_y), true
 		}
-		w.lx += (float64(tx) - w.lx) * w.alpha
-		w.ly += (float64(ty) - w.ly) * w.alpha
+		a1 := hz_lag_alpha(w.alpha, sp)
+		w.lx += (float64(tx) - w.lx) * a1
+		w.ly += (float64(ty) - w.ly) * a1
 		ox, oy := w.lx, w.ly
 		if w.alpha2 > 0 {
 			if !w.lseed2 {
 				w.l2x, w.l2y, w.lseed2 = float64(last_x), float64(last_y), true
 			}
-			w.l2x += (float64(tx) - w.l2x) * w.alpha2
-			w.l2y += (float64(ty) - w.l2y) * w.alpha2
+			a2 := hz_lag_alpha(w.alpha2, sp)
+			w.l2x += (float64(tx) - w.l2x) * a2
+			w.l2y += (float64(ty) - w.l2y) * a2
 			ox = (1-w.mix)*w.lx + w.mix*w.l2x
 			oy = (1-w.mix)*w.ly + w.mix*w.l2y
 		}
+		bx, by := w.path.bulge(init_x, init_y, ox, oy)
+		ox, oy = ox+bx, oy+by
 		tx, ty = int32(math.Round(ox)), int32(math.Round(oy))
 	}
 	px, py = w.spring.follow(tx, ty, scale)

@@ -923,6 +923,7 @@ func (self *TouchHandler) loop_handel_wasd_wheel() { //loop that handles the was
 				wm = &rt.wm
 				walker.set_tau(wm.tau)
 				walker.set_tail(wm.tau2, wm.mix)
+				walker.path.set(wm.path, wm.lean)
 				if grace.on && wm.glide {
 					walker.spring.k, walker.spring.c = wm.rk, wm.rc // no key held: the thumb returns to the centre quickly
 				} else {

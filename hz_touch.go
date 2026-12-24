@@ -89,6 +89,10 @@ type hz_params struct {
 	WheelLandSpread  float64
 	ReleaseCarry     float64
 	WheelReachJitter float64
+	// WheelPathScale scales the aim error and the curved moves of the stick (hz_path.go; 0 = straight
+	// lines between the eight directions, 1 = measured on a real thumb). WheelPathLean leans upward
+	// pushes to the left by that many degrees (the real thumb leans 10).
+	WheelPathScale, WheelPathLean float64
 }
 
 // hz_competitive_classes are the drift budgets: slow, mean-reverting, hard
@@ -134,7 +138,7 @@ func hz_default_params() hz_params {
 		FloorMs: 150, FloorDelayMin: 50, FloorDelayMax: 150,
 		ClockEpsMs: 2, ClockDitherMin: 2, ClockDitherMax: 6,
 		GapMin: 50, GapP50: 183, GapP95: 1651,
-		WheelSettleMs: wheel_settle_ms, WheelReturnMs: wheel_return_ms, WheelRiseTauMs: wheel_rise_tau_ms, WheelTailMs: wheel_tail_tau_ms, WheelTailMix: wheel_tail_mix, WheelFrameHz: wheel_frame_hz, WheelLandDwell: 1, ReleaseFall: true, WheelSubpx: true, WheelLandSpread: 0.35, ReleaseCarry: 1, WheelReachJitter: 0.05,
+		WheelSettleMs: wheel_settle_ms, WheelReturnMs: wheel_return_ms, WheelRiseTauMs: wheel_rise_tau_ms, WheelTailMs: wheel_tail_tau_ms, WheelTailMix: wheel_tail_mix, WheelFrameHz: wheel_frame_hz, WheelLandDwell: 1, ReleaseFall: true, WheelSubpx: true, WheelLandSpread: 0.35, ReleaseCarry: 1, WheelReachJitter: 0.05, WheelPathScale: 1, WheelPathLean: 3,
 		GraceMin: 90, GraceMean: 170, GraceMax: 400, GraceSd: 55,
 	}
 }

@@ -25,10 +25,11 @@ type hz_wheel_motion struct {
 	glide, fall            bool
 	sub                    bool    // report fractional pixels (a real thumb uses every raw value of the panel)
 	spread, carry, reach   float64 // landing spread scale, lift carry scale, upward only sprint reach jitter (sd, share)
+	path, lean             float64 // thumb path (aim error, curved moves) scale, extra lean of upward pushes in degrees
 }
 
 func hz_new_wheel_motion(p hz_params) hz_wheel_motion {
-	m := hz_wheel_motion{gmin: p.GraceMin, gmean: p.GraceMean, gmax: p.GraceMax, gsd: p.GraceSd, tau: p.WheelRiseTauMs, tau2: p.WheelTailMs, mix: p.WheelTailMix, frame_hz: p.WheelFrameHz, dwell: p.WheelLandDwell, glide: p.ReleaseGlide, fall: p.ReleaseFall, sub: p.WheelSubpx, spread: p.WheelLandSpread, carry: p.ReleaseCarry, reach: p.WheelReachJitter}
+	m := hz_wheel_motion{gmin: p.GraceMin, gmean: p.GraceMean, gmax: p.GraceMax, gsd: p.GraceSd, tau: p.WheelRiseTauMs, tau2: p.WheelTailMs, mix: p.WheelTailMix, frame_hz: p.WheelFrameHz, dwell: p.WheelLandDwell, glide: p.ReleaseGlide, fall: p.ReleaseFall, sub: p.WheelSubpx, spread: p.WheelLandSpread, carry: p.ReleaseCarry, reach: p.WheelReachJitter, path: p.WheelPathScale, lean: p.WheelPathLean}
 	m.k, m.c = wheel_spring_for(p.WheelSettleMs)
 	m.rk, m.rc = wheel_spring_for(p.WheelReturnMs)
 	return m
