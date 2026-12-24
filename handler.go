@@ -46,6 +46,10 @@ type TouchHandler struct {
 	rs_speed_x              float64
 	rs_speed_y              float64
 	wheel_land_x, wheel_land_y int32 //where the last wheel touch really landed (anchor included)
+	wheel_sub               hz_subpx //fractions of the current stick touch (SUBPIXEL)
+	wheel_lfx, wheel_lfy    float64  //last position sent to the stick touch
+	wheel_dir_x, wheel_dir_y float64 //direction of the held target from the stick centre
+	wheel_reach             float64  //sprint reach factor of the current stick touch (1 = none)
 	wheel_init_x            int32 //initial x of the left stick mapping
 	wheel_init_y            int32 //initial y of the left stick mapping
 	wheel_range             int32 //x axis range of the left stick
@@ -732,6 +736,11 @@ func (self *TouchHandler) auto_handel_view_release(timeout int) { //view release
 }
 
 func (self *TouchHandler) handel_wheel_action(action int8, abs_x int32, abs_y int32) {
+	self.wheel_action(action, abs_x, abs_y, 0, 0, false)
+}
+
+// wheel_action is handel_wheel_action; with usef a move goes to the fractional position (fx, fy).
+func (self *TouchHandler) wheel_action(action int8, abs_x int32, abs_y int32, fx, fy float64, usef bool) {
 	self.wheel_lock.Lock()
 	if action == Wheel_action_release { //release
 		if self.wheel_id != -1 {
@@ -739,21 +748,42 @@ func (self *TouchHandler) handel_wheel_action(action int8, abs_x int32, abs_y in
 				hz_fx.note("wheel_up", self.wheel_id, self.wheel_pos_last_x, self.wheel_pos_last_y, "")
 			}
 			self.wheel_id = self.touch_release(self.wheel_id)
+			self.wheel_reach = 1
 		}
 	} else if action == Wheel_action_move || action == Wheel_action_land { //move
 		if self.wheel_id == -1 { //if there was no press before the move
 			ox, oy := int32(0), int32(0)
-			if self.hz.Load() != nil {
-				ox, oy = anchor_offset() // a thumb never lands on the same pixel twice; the held target itself stays put
+			rt := self.hz.Load()
+			if rt != nil {
+				if dx, dy, ok := rt.wm.land_offset(self.wheel_dir_x, self.wheel_dir_y); ok {
+					ox, oy = int32(math.Round(dx)), int32(math.Round(dy)) // a real thumb lands near the stick, a little toward where it pushes next
+				} else {
+					ox, oy = anchor_offset() // a thumb never lands on the same pixel twice; the held target itself stays put
+				}
+				self.wheel_reach = rt.wm.reach_scale()
 			}
-			self.wheel_id = self.touch_require(self.wheel_init_x+ox, self.wheel_init_y+oy, true)
+			if rt != nil && rt.wm.sub {
+				self.wheel_sub.land()
+				lx, ly := self.wheel_sub.apply(float64(self.wheel_init_x+ox), float64(self.wheel_init_y+oy), true)
+				self.wheel_id = self.touch_require_f(lx, ly)
+				self.wheel_lfx, self.wheel_lfy = lx, ly
+			} else {
+				self.wheel_id = self.touch_require(self.wheel_init_x+ox, self.wheel_init_y+oy, true)
+				self.wheel_lfx, self.wheel_lfy = float64(self.wheel_init_x+ox), float64(self.wheel_init_y+oy)
+			}
 			self.wheel_land_x, self.wheel_land_y = self.wheel_init_x+ox, self.wheel_init_y+oy
 			if hz_fx.enabled() {
-				hz_fx.note("wheel_down", self.wheel_id, self.wheel_init_x+ox, self.wheel_init_y+oy, fmt.Sprintf("anchor=%d:%d", ox, oy))
+				hz_fx.note("wheel_down", self.wheel_id, self.wheel_init_x+ox, self.wheel_init_y+oy, fmt.Sprintf("anchor=%d:%d fx=%.2f fy=%.2f reach=%.3f", ox, oy, self.wheel_lfx, self.wheel_lfy, self.wheel_reach))
 			}
 		}
 		if action == Wheel_action_move {
-			self.touch_move(self.wheel_id, abs_x, abs_y, true)
+			if usef {
+				self.touch_move_f(self.wheel_id, fx, fy)
+				self.wheel_lfx, self.wheel_lfy = fx, fy
+			} else {
+				self.touch_move(self.wheel_id, abs_x, abs_y, true)
+				self.wheel_lfx, self.wheel_lfy = float64(abs_x), float64(abs_y)
+			}
 		}
 	}
 	self.wheel_lock.Unlock()
@@ -789,9 +819,21 @@ func (self *TouchHandler) get_wasd_now_target() (int32, int32, int32, int32) { /
 
 // wheel_send sends one wheel position and logs it for the forensics.
 func (self *TouchHandler) wheel_send(px, py, tx, ty, rx, ry int32, extra string) {
-	self.handel_wheel_action(Wheel_action_move, px, py)
+	self.wheel_send_frame(hz_wheel_frame{px: px, py: py, tx: tx, ty: ty, rx: rx, ry: ry, fx: float64(px), fy: float64(py), extra: extra})
+}
+
+// wheel_send_frame sends one stick frame. With SUBPIXEL on it goes out with the fractions of a
+// panel (hz_subpx), otherwise as the whole pixel it always was.
+func (self *TouchHandler) wheel_send_frame(f hz_wheel_frame) {
+	px, py := f.px, f.py
+	if rt := self.hz.Load(); rt != nil && rt.wm.sub {
+		fx, fy := self.wheel_sub.apply(f.fx, f.fy, f.still)
+		self.wheel_action(Wheel_action_move, px, py, fx, fy, true)
+	} else {
+		self.handel_wheel_action(Wheel_action_move, px, py)
+	}
 	if hz_fx.enabled() {
-		hz_fx.note("wheel_move", self.wheel_id, px, py, fmt.Sprintf("t=%d:%d r=%d:%d sh=%d %s", tx, ty, rx, ry, b2i(self.wasd_up_down_statues[4]), extra))
+		hz_fx.note("wheel_move", self.wheel_id, px, py, fmt.Sprintf("t=%d:%d r=%d:%d sh=%d %s", f.tx, f.ty, f.rx, f.ry, b2i(self.wasd_up_down_statues[4]), f.extra))
 	}
 }
 
@@ -801,6 +843,8 @@ type hz_wheel_frame struct {
 	ok             bool
 	px, py, tx, ty int32
 	rx, ry         int32
+	fx, fy         float64 // the position before the rounding (the sub-pixel output starts from it)
+	still          bool    // a touch that has just landed: its frames repeat the landing point
 	extra          string
 }
 
@@ -814,18 +858,31 @@ func (self *TouchHandler) wheel_fall(f hz_wheel_frame, hz float64) {
 	if hz <= 0 {
 		hz = wheel_frame_hz
 	}
+	cdx, cdy := 0.0, 0.0
+	if rt := self.hz.Load(); rt != nil {
+		cdx, cdy = hz_lift_carry(rt.wm.carry)
+	}
+	x0, y0 := self.wheel_lfx, self.wheel_lfy
+	ix, iy := float64(self.wheel_init_x), float64(self.wheel_init_y)
+	if lim := math.Max(float64(self.wheel_shift_range)*1.1, math.Hypot(x0-ix, y0-iy)); math.Hypot(x0+cdx-ix, y0+cdy-iy) > lim {
+		cdx, cdy = -cdx, -cdy // the thumb does not leave past the reach it had
+	}
 	period := time.Duration(float64(time.Second) / hz)
 	next := time.Now()
-	for k := 0; k < hz_down_frames; k++ {
+	for k := 0; k < hz_lift_frames; k++ {
 		next = next.Add(period)
 		hz_wait(next, true)
 		if self.wheel_id == -1 {
 			return
 		}
-		m := a.fall(self.wheel_id, k)
-		self.hz_move(self.wheel_id, float64(f.px), float64(f.py), m)
+		u := hz_ease(float64(k+1) / float64(hz_lift_frames))
+		m := int32(0) // 0: the normal TOUCH_MAJOR of the touch
+		if j := k - (hz_lift_frames - hz_down_frames); j >= 0 {
+			m = a.fall(self.wheel_id, j)
+		}
+		self.hz_move(self.wheel_id, x0+cdx*u, y0+cdy*u, m)
 		if hz_fx.enabled() {
-			hz_fx.note("wheel_fall", self.wheel_id, f.px, f.py, fmt.Sprintf("k=%d major=%d", k, m))
+			hz_fx.note("wheel_fall", self.wheel_id, int32(math.Round(x0+cdx*u)), int32(math.Round(y0+cdy*u)), fmt.Sprintf("k=%d major=%d carry=%.1f:%.1f", k, m, cdx*u, cdy*u))
 		}
 	}
 	hz_wait(next.Add(period), true)
@@ -846,11 +903,11 @@ func (self *TouchHandler) loop_handel_wasd_wheel() { //loop that handles the was
 		f.ok = true
 		pend, last_frame = f, f
 		if wm == nil || wm.frame_hz <= 0 {
-			self.wheel_send(f.px, f.py, f.tx, f.ty, f.rx, f.ry, f.extra)
+			self.wheel_send_frame(f)
 			return
 		}
 		if !clk.on {
-			self.wheel_send(f.px, f.py, f.tx, f.ty, f.rx, f.ry, f.extra)
+			self.wheel_send_frame(f)
 			clk.start(time.Now(), wm.frame_hz)
 		}
 	}
@@ -873,6 +930,13 @@ func (self *TouchHandler) loop_handel_wasd_wheel() { //loop that handles the was
 				}
 			}
 			zero := wheel_asix_x == 0 && wheel_asix_y == 0
+			if wm != nil && !zero && self.wasd_up_down_statues[4] && self.wheel_reach > 1 {
+				// this sprint push reaches a little further than the configured ring, never less
+				wasd_wheel_target_x = self.wheel_init_x + int32(math.Round(float64(wasd_wheel_target_x-self.wheel_init_x)*self.wheel_reach))
+				wasd_wheel_target_y = self.wheel_init_y + int32(math.Round(float64(wasd_wheel_target_y-self.wheel_init_y)*self.wheel_reach))
+			}
+			self.wheel_dir_x, self.wheel_dir_y = float64(wasd_wheel_target_x-self.wheel_init_x), float64(wasd_wheel_target_y-self.wheel_init_y)
+			subf := wm != nil && wm.sub && wm.frame_hz > 0 // fractions change every tick, the grid sends the newest
 			gate := grace.step(time.Now(), zero, self.wheel_id != -1, wm != nil && wm.grace_on() && chain && self.pm == nil, wm)
 			if gate.started && hz_fx.enabled() {
 				hz_fx.note("grace_start", self.wheel_id, 0, 0, fmt.Sprintf("ms=%d", grace.dur.Milliseconds()))
@@ -897,8 +961,8 @@ func (self *TouchHandler) loop_handel_wasd_wheel() { //loop that handles the was
 				self.wheel_pos_last_x, self.wheel_pos_last_y, px, py, send = walker.tick(
 					self.wheel_pos_last_x, self.wheel_pos_last_y, self.wheel_init_x, self.wheel_init_y,
 					gtx, gty, chain, wscale)
-				if send {
-					emit(wm, hz_wheel_frame{px: px, py: py, tx: gtx, ty: gty, rx: self.wheel_pos_last_x, ry: self.wheel_pos_last_y, extra: mode + walker.dbg()})
+				if send || subf {
+					emit(wm, hz_wheel_frame{px: px, py: py, fx: walker.fx, fy: walker.fy, tx: gtx, ty: gty, rx: self.wheel_pos_last_x, ry: self.wheel_pos_last_y, extra: mode + walker.dbg()})
 				}
 			} else if gate.state == gate_lift {
 				self.wasd_wheel_released = true //if the wasd target equals the wasd wheel start position the wheel counts as released
@@ -921,7 +985,7 @@ func (self *TouchHandler) loop_handel_wasd_wheel() { //loop that handles the was
 							self.wheel_pos_last_x, self.wheel_pos_last_y = self.wheel_land_x, self.wheel_land_y
 							walker.reset()
 							dwell_until = now.Add(wm.sample_dwell())
-							f := hz_wheel_frame{ok: true, px: self.wheel_land_x, py: self.wheel_land_y, tx: wasd_wheel_target_x, ty: wasd_wheel_target_y, rx: self.wheel_land_x, ry: self.wheel_land_y, extra: "g=land"}
+							f := hz_wheel_frame{ok: true, still: true, px: self.wheel_land_x, py: self.wheel_land_y, fx: float64(self.wheel_land_x), fy: float64(self.wheel_land_y), tx: wasd_wheel_target_x, ty: wasd_wheel_target_y, rx: self.wheel_land_x, ry: self.wheel_land_y, extra: "g=land"}
 							pend, last_frame = f, f
 							if wm.frame_hz > 0 {
 								clk.start(now, wm.frame_hz)
@@ -942,8 +1006,8 @@ func (self *TouchHandler) loop_handel_wasd_wheel() { //loop that handles the was
 						self.wheel_pos_last_x, self.wheel_pos_last_y, px, py, send = walker.tick(
 							self.wheel_pos_last_x, self.wheel_pos_last_y, self.wheel_init_x, self.wheel_init_y,
 							wasd_wheel_target_x, wasd_wheel_target_y, chain, wscale)
-						if send {
-							emit(wm, hz_wheel_frame{px: px, py: py, tx: wasd_wheel_target_x, ty: wasd_wheel_target_y, rx: self.wheel_pos_last_x, ry: self.wheel_pos_last_y, extra: "g=hold " + walker.dbg()})
+						if send || subf {
+							emit(wm, hz_wheel_frame{px: px, py: py, fx: walker.fx, fy: walker.fy, tx: wasd_wheel_target_x, ty: wasd_wheel_target_y, rx: self.wheel_pos_last_x, ry: self.wheel_pos_last_y, extra: "g=hold " + walker.dbg()})
 						}
 					}
 				} else {
@@ -998,7 +1062,7 @@ func (self *TouchHandler) loop_handel_wasd_wheel() { //loop that handles the was
 				if !frame {
 					break
 				}
-				self.wheel_send(pend.px, pend.py, pend.tx, pend.ty, pend.rx, pend.ry, pend.extra)
+				self.wheel_send_frame(pend)
 				clk.advance(time.Now())
 			}
 		}

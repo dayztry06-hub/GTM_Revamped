@@ -81,6 +81,14 @@ type hz_params struct {
 	WheelLandDwell float64
 	ReleaseGlide   bool
 	ReleaseFall    bool
+	// WheelSubpx reports fractional pixels (a real thumb uses every raw value, the whole pixel
+	// positions of the stock mapper are a clear mark). WheelLandSpread scales the real landing
+	// distribution (0 = land on the centre like before), ReleaseCarry the motion of the thumb while
+	// it leaves (0 = off), WheelReachJitter the upward only sd of the sprint reach (0 = off).
+	WheelSubpx       bool
+	WheelLandSpread  float64
+	ReleaseCarry     float64
+	WheelReachJitter float64
 }
 
 // hz_competitive_classes are the drift budgets: slow, mean-reverting, hard
@@ -95,7 +103,7 @@ func hz_competitive_classes() (click, press, wheel, drag hz_class) {
 		Level: hz_range{3.5, 16.5, 9.5}, LevelSd: 2.5, Scale: 1}
 	press = hz_class{DriftBound: 0.5, DriftTheta: 0.4, DriftSigma: 0.2, DriftStepMin: 500, DriftStepMax: 1000, DriftCutHz: 3,
 		Level: hz_range{2.8, 12.5, 8.8}, LevelSd: 2.6, Scale: 1}
-	wheel = hz_class{Level: hz_range{4.5, 20.5, 10.3}, LevelSd: 2.9, Scale: 1}
+	wheel = hz_class{Level: hz_range{4.5, 20.5, 11.9}, LevelSd: 2.9, Scale: 1}
 	drag = hz_class{DriftBound: 0.5, DriftTheta: 0.4, DriftSigma: 0.2, DriftStepMin: 100, DriftStepMax: 250, DriftCutHz: 3,
 		Level: hz_range{4.5, 20.5, 10.3}, LevelSd: 2.9, Scale: 1}
 	return
@@ -126,7 +134,7 @@ func hz_default_params() hz_params {
 		FloorMs: 150, FloorDelayMin: 50, FloorDelayMax: 150,
 		ClockEpsMs: 2, ClockDitherMin: 2, ClockDitherMax: 6,
 		GapMin: 50, GapP50: 183, GapP95: 1651,
-		WheelSettleMs: wheel_settle_ms, WheelReturnMs: wheel_return_ms, WheelRiseTauMs: wheel_rise_tau_ms, WheelTailMs: wheel_tail_tau_ms, WheelTailMix: wheel_tail_mix, WheelFrameHz: wheel_frame_hz, WheelLandDwell: 1, ReleaseFall: true,
+		WheelSettleMs: wheel_settle_ms, WheelReturnMs: wheel_return_ms, WheelRiseTauMs: wheel_rise_tau_ms, WheelTailMs: wheel_tail_tau_ms, WheelTailMix: wheel_tail_mix, WheelFrameHz: wheel_frame_hz, WheelLandDwell: 1, ReleaseFall: true, WheelSubpx: true, WheelLandSpread: 0.35, ReleaseCarry: 1, WheelReachJitter: 0.05,
 		GraceMin: 90, GraceMean: 170, GraceMax: 400, GraceSd: 55,
 	}
 }

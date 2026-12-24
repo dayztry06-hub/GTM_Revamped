@@ -5,6 +5,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"testing"
 	"time"
@@ -666,5 +667,190 @@ func TestHzReleaseFallShape(t *testing.T) {
 	}
 	if a.fall(99, 0) != 1 || a.fall(0, 9) != 1 {
 		t.Error("bad ids must give the floor value")
+	}
+}
+
+// holdFrames runs a held stick at the user's DRIFT_SCALE.WHEEL 0.3 and returns the reported
+// positions of the 120 Hz frames (three physics ticks of 4 ms per 8.33 ms frame, as on the phone).
+func holdFrames(t *testing.T, sub bool, seconds float64) (xs, ys []float64) {
+	t.Helper()
+	const cx, cy, rng = int32(430), int32(1308), int32(230)
+	k, c := wheel_spring_for(wheel_settle_ms)
+	var w wheel_walker
+	w.spring.k, w.spring.c = k, c
+	w.set_tau(wheel_rise_tau_ms)
+	w.set_tail(wheel_tail_tau_ms, wheel_tail_mix)
+	var sp hz_subpx
+	sp.land()
+	lx, ly := cx, cy
+	frames := int(seconds * 120)
+	tick := 0
+	for f := 0; f < frames; f++ {
+		for ; tick < (f+1)*25/6; tick++ { // 4 ms ticks per 8.33 ms frame
+			lx, ly, _, _, _ = w.tick(lx, ly, cx, cy, cx+rng, cy, true, 0.3)
+		}
+		fx, fy := w.fx, w.fy
+		if sub {
+			fx, fy = sp.apply(fx, fy, false)
+		}
+		xs, ys = append(xs, fx), append(ys, fy)
+	}
+	return
+}
+
+// The mapper reported whole pixels (raw X always a multiple of 10); a real thumb uses every raw value.
+func TestHzSubpixRawValuesUniform(t *testing.T) {
+	var cnt [10]int
+	n := 0
+	for contact := 0; contact < 60; contact++ {
+		xs, _ := holdFrames(t, true, 1.5)
+		for _, x := range xs[40:] { // after the rise
+			cnt[int(math.Floor(x*10))%10+0]++ // raw units: 10 per px
+			n++
+		}
+	}
+	for d, c := range cnt {
+		if share := float64(c) / float64(n); share < 0.05 || share > 0.15 {
+			t.Errorf("raw mod 10 = %d has %.3f of the values (real thumb: about 0.10 each) %v", d, share, cnt)
+		}
+	}
+	xs, _ := holdFrames(t, false, 1.5)
+	whole := 0
+	for _, x := range xs[40:] {
+		if math.Floor(x*10) == math.Floor(x)*10 {
+			whole++
+		}
+	}
+	if float64(whole)/float64(len(xs[40:])) < 0.9 {
+		t.Logf("without sub-pixel only %d of %d values are whole pixels", whole, len(xs[40:]))
+	}
+}
+
+// Held still for 200 ms a real thumb wanders sd 0.36 px per axis (p10 0, p90 0.65), 58% of the frame
+// steps are zero, the step is p50 0 and p90 0.22 px, lag 1 autocorrelation 0.84.
+func TestHzSubpixHoldMatchesReal(t *testing.T) {
+	var sds, steps []float64
+	zero, total := 0, 0
+	for contact := 0; contact < 80; contact++ {
+		xs, ys := holdFrames(t, true, 3)
+		xs, ys = xs[60:], ys[60:] // the push is over
+		for k := 0; k+24 <= len(xs); k += 24 {
+			var mx, my float64
+			for i := k; i < k+24; i++ {
+				mx += xs[i] / 24
+				my += ys[i] / 24
+			}
+			var s2 float64
+			for i := k; i < k+24; i++ {
+				s2 += (xs[i]-mx)*(xs[i]-mx) + (ys[i]-my)*(ys[i]-my)
+			}
+			sds = append(sds, math.Sqrt(s2/48))
+			for i := k + 1; i < k+24; i++ {
+				d := math.Hypot(xs[i]-xs[i-1], ys[i]-ys[i-1])
+				steps = append(steps, d)
+				total++
+				if math.Floor(xs[i]*10) == math.Floor(xs[i-1]*10) && math.Floor(ys[i]*10) == math.Floor(ys[i-1]*10) {
+					zero++
+				}
+			}
+		}
+	}
+	sort.Float64s(sds)
+	sort.Float64s(steps)
+	p := func(v []float64, q float64) float64 { return v[int(q*float64(len(v)-1))] }
+	t.Logf("hold sd per axis p10 %.2f p50 %.2f p90 %.2f (real 0.00 0.36 0.65); step p50 %.2f p90 %.2f (real 0 0.22); zero steps %.0f%% (real 58%%)",
+		p(sds, .1), p(sds, .5), p(sds, .9), p(steps, .5), p(steps, .9), 100*float64(zero)/float64(total))
+	if m := p(sds, .5); m < 0.12 || m > 0.55 { // the real 0.36 includes the slow creep of the thumb, which DRIFT_SCALE.WHEEL sets
+		t.Errorf("hold sd p50 %.2f px, real 0.36", m)
+	}
+	if z := float64(zero) / float64(total); z < 0.4 || z > 0.75 {
+		t.Errorf("zero steps %.2f, real 0.58", z)
+	}
+	if p90 := p(steps, .9); p90 < 0.1 || p90 > 0.4 {
+		t.Errorf("step p90 %.2f px, real 0.22", p90)
+	}
+}
+
+func TestHzLandOffsetAlongPush(t *testing.T) {
+	m := hz_wheel_motion{spread: 1}
+	var along []float64
+	for i := 0; i < 4000; i++ {
+		_, dy, ok := m.land_offset(0, -1) // pushing up
+		if !ok {
+			t.Fatal("no offset")
+		}
+		along = append(along, -dy)
+	}
+	sort.Float64s(along)
+	q := func(p float64) float64 { return along[int(p*float64(len(along)-1))] }
+	for _, c := range []struct{ p, want, tol float64 }{{.1, -49, 15}, {.25, -23, 15}, {.5, 40, 15}, {.75, 84, 20}, {.9, 229, 30}} {
+		if g := q(c.p); math.Abs(g-c.want) > c.tol {
+			t.Errorf("landing along the push p%.0f = %.0f, real %.0f", c.p*100, g, c.want)
+		}
+	}
+	// the default 0.35 keeps the landing small and never past 105 px
+	m = hz_wheel_motion{spread: 0.35}
+	worst := 0.0
+	for i := 0; i < 4000; i++ {
+		dx, dy, _ := m.land_offset(0.6, 0.8)
+		worst = math.Max(worst, math.Hypot(dx, dy))
+	}
+	if worst > 105.5 {
+		t.Errorf("worst landing at spread 0.35: %.0f px", worst)
+	}
+	if _, _, ok := (&hz_wheel_motion{spread: 0}).land_offset(1, 0); ok {
+		t.Error("spread 0 must be off")
+	}
+	if _, _, ok := m.land_offset(0, 0); ok {
+		t.Error("no direction, no offset")
+	}
+}
+
+func TestHzLiftCarryAndReach(t *testing.T) {
+	var mags []float64
+	for i := 0; i < 4000; i++ {
+		dx, dy := hz_lift_carry(1)
+		mags = append(mags, math.Hypot(dx, dy))
+	}
+	sort.Float64s(mags)
+	if m := mags[len(mags)/2]; m < 7 || m > 11 {
+		t.Errorf("lift carry median %.1f px, real 9", m)
+	}
+	if mags[len(mags)-1] > 30.001 {
+		t.Errorf("lift carry max %.1f, cap 30", mags[len(mags)-1])
+	}
+	if dx, dy := hz_lift_carry(0); dx != 0 || dy != 0 {
+		t.Error("carry 0 must be off")
+	}
+	m := hz_wheel_motion{reach: 0.05}
+	for i := 0; i < 2000; i++ {
+		if r := m.reach_scale(); r < 1 || r > 1.1+1e-9 {
+			t.Fatalf("reach %v", r)
+		}
+	}
+	if r := (&hz_wheel_motion{}).reach_scale(); r != 1 {
+		t.Errorf("reach off = %v", r)
+	}
+	if hz_ease(0) != 0 || hz_ease(1) != 1 {
+		t.Error("ease ends")
+	}
+}
+
+func TestHzSubpixWheelConfig(t *testing.T) {
+	p := hz_default_params()
+	if !p.WheelSubpx || p.WheelLandSpread != 0.35 || p.ReleaseCarry != 1 || p.WheelReachJitter != 0.05 {
+		t.Fatalf("defaults %+v", p)
+	}
+	var legacy []string
+	hz_apply_config(&p, map[string]any{"WHEEL_MOTION": map[string]any{"SUBPIXEL": false, "LAND_SPREAD": 0.5, "LIFT_CARRY": 0.0, "REACH_JITTER": 0.02}}, &legacy)
+	if p.WheelSubpx || p.WheelLandSpread != 0.5 || p.ReleaseCarry != 0 || p.WheelReachJitter != 0.02 {
+		t.Fatalf("config %+v", p)
+	}
+	if err := hz_check(&p); err != nil {
+		t.Fatal(err)
+	}
+	p.WheelLandSpread = 2
+	if hz_check(&p) == nil {
+		t.Error("LAND_SPREAD 2 must fail")
 	}
 }

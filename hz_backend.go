@@ -114,7 +114,7 @@ func (self *TouchHandler) hz_configure(cfg *simplejson.Json, mapper_path string)
 			logger.Infof("forensic log: %s (wheel and touch down/up only, CLOCK_MONOTONIC like getevent -t)", path)
 		}
 	}
-	hz_fx.note("cfg", -1, self.wheel_init_x, self.wheel_init_y, fmt.Sprintf("wheel_range=%d shift_range=%d screen=%dx%d settle_ms=%.0f return_ms=%.0f rise_tau_ms=%.0f tail_ms=%.0f tail_mix=%.2f frame_hz=%.1f glide=%d grace_ms=%.0f..%.0f", self.wheel_range, self.wheel_shift_range, self.rel_screen_x, self.rel_screen_y, params.WheelSettleMs, params.WheelReturnMs, params.WheelRiseTauMs, params.WheelTailMs, params.WheelTailMix, params.WheelFrameHz, b2i(params.ReleaseGlide), params.GraceMin, params.GraceMax))
+	hz_fx.note("cfg", -1, self.wheel_init_x, self.wheel_init_y, fmt.Sprintf("wheel_range=%d shift_range=%d screen=%dx%d settle_ms=%.0f return_ms=%.0f rise_tau_ms=%.0f tail_ms=%.0f tail_mix=%.2f frame_hz=%.1f subpx=%d land_spread=%.2f lift_carry=%.2f reach_jitter=%.2f glide=%d grace_ms=%.0f..%.0f", self.wheel_range, self.wheel_shift_range, self.rel_screen_x, self.rel_screen_y, params.WheelSettleMs, params.WheelReturnMs, params.WheelRiseTauMs, params.WheelTailMs, params.WheelTailMix, params.WheelFrameHz, b2i(params.WheelSubpx), params.WheelLandSpread, params.ReleaseCarry, params.WheelReachJitter, b2i(params.ReleaseGlide), params.GraceMin, params.GraceMax))
 	logger.Infof("humanizer wheel: rise lag=%.0f ms + tail %.0f ms x%.2f (0 = off) frame rate=%.0f Hz (0 = off) spring settle=%.0f ms return=%.0f ms release grace=%.0f..%.0f ms (mean %.0f, 0 = off) release glide=%v", params.WheelRiseTauMs, params.WheelTailMs, params.WheelTailMix, params.WheelFrameHz, params.WheelSettleMs, params.WheelReturnMs, params.GraceMin, params.GraceMax, params.GraceMean, params.ReleaseGlide)
 	logger.Infof("humanizer on: profile=%v misclick=%v floor=%v hold=%v wheel=%v touch_profile=%v touch_major axis max=%v frame=%.2f ms level click=%.1f press=%.1f wheel=%.1f", pname, rt.misclick, rt.floor, rt.hold, rt.wheel, used, params.MajorAxisMax, params.TickMs, params.Click.Level.Mean, params.Press.Level.Mean, params.Wheel.Level.Mean)
 }
@@ -189,4 +189,32 @@ func (self *TouchHandler) tap_sync(key string, x, y int32, click bool) {
 		return
 	}
 	self.tap_legacy(x, y)
+}
+
+// touch_require_f puts a touch down at a fractional pixel position.
+func (self *TouchHandler) touch_require_f(x, y float64) int32 {
+	self.touch_control_lock.Lock()
+	defer self.touch_control_lock.Unlock()
+	for i, v := range self.allocated_id {
+		if !v {
+			self.allocated_id[i] = true
+			sx, sy := self.hz_scaled(x, y)
+			self.send_touch_control_pack(TouchActionRequire, int32(i), sx, sy)
+			if hz_fx.enabled() {
+				hz_fx.note("down", int32(i), int32(x), int32(y), "")
+			}
+			return int32(i)
+		}
+	}
+	return -1
+}
+
+// touch_move_f moves a touch to a fractional pixel position (TOUCH_MAJOR as the touch has it).
+func (self *TouchHandler) touch_move_f(id int32, x, y float64) {
+	self.touch_control_lock.Lock()
+	defer self.touch_control_lock.Unlock()
+	if id != -1 && self.allocated_id[id] {
+		sx, sy := self.hz_scaled(x, y)
+		self.send_touch_control_pack(TouchActionMove, id, sx, sy)
+	}
 }

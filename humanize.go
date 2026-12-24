@@ -170,6 +170,7 @@ type wheel_walker struct {
 	drift  thumb_drift
 	spring thumb_spring
 	px, py int32
+	fx, fy float64 // the last position before the rounding
 	have   bool
 	// last tick, for the forensic log: the target after the shape, the drift offset
 	st_x, st_y, dr_x, dr_y int32
@@ -240,6 +241,7 @@ func (w *wheel_walker) tick(last_x, last_y, init_x, init_y, target_x, target_y i
 	if !chain {
 		send = !w.have || nx != w.px || ny != w.py
 		w.px, w.py, w.have = nx, ny, true
+		w.fx, w.fy = float64(nx), float64(ny)
 		return nx, ny, nx, ny, send
 	}
 	dx, dy := w.drift.step(scale)
@@ -265,6 +267,7 @@ func (w *wheel_walker) tick(last_x, last_y, init_x, init_y, target_x, target_y i
 		tx, ty = int32(math.Round(ox)), int32(math.Round(oy))
 	}
 	px, py = w.spring.follow(tx, ty, scale)
+	w.fx, w.fy = w.spring.x, w.spring.y // the position before the rounding, for the sub-pixel output
 	send = !w.have || px != w.px || py != w.py
 	w.px, w.py, w.have = px, py, true
 	return nx, ny, px, py, send

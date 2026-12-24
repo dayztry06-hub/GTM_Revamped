@@ -980,6 +980,27 @@ def analyse(path, mapper_csv=None, rotation=None):
     return o, hdr
 
 
+def raw_resolution(path):
+    # A real thumb reports every raw value of the panel (each last digit about 10%); a mapper that
+    # sends whole pixels reports raw values that are all multiples of the same step (one digit 100%).
+    out = ['', '== raw coordinate resolution (last digit of the raw value, getevent -l hex lines)']
+    for axis in ('X', 'Y'):
+        cnt = [0] * 10
+        rx = re.compile(r'ABS_MT_POSITION_' + axis + r'\s+([0-9a-fA-F]{8})')
+        with open(path, errors='replace') as fh:
+            for line in fh:
+                m = rx.search(line)
+                if m:
+                    cnt[int(m.group(1), 16) % 10] += 1
+        n = sum(cnt)
+        if n:
+            top = max(cnt)
+            out.append('  %s n=%d share per last digit %s  top digit %.0f%% (%s)' % (
+                axis, n, ' '.join('%.2f' % (c / n) for c in cnt), 100.0 * top / n,
+                'whole pixels, a mapper mark' if top > 0.5 * n else 'all raw values used, like a thumb'))
+    return out
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('capture')
@@ -990,6 +1011,7 @@ def main():
     a = ap.parse_args()
     o, hdr = analyse(a.capture, a.mapper_csv, a.rotation)
     print('\n'.join(o.lines))
+    print('\n'.join(raw_resolution(a.capture)))
     if a.compare:
         o2, _ = analyse(a.compare, None, a.rotation)
         print('\n== side by side (p50)        this | other')

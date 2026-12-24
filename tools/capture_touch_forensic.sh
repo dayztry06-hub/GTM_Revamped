@@ -28,9 +28,6 @@ notify() {
     termux-tts-speak "$1. $2" </dev/null >/dev/null 2>&1 &
   fi
 }
-if ! command -v termux-notification >/dev/null 2>&1; then
-  echo "no popups: install the Termux:API app and run  pkg install termux-api  to get notifications and toasts"
-fi
 CFG="${HZ_CFG:-/data/local/tmp/game_hz.json}"
 STAMP="$(date +%Y%m%d_%H%M%S)"
 OUT="/sdcard/Download/touch_forensic_${MODE}_${TAG}_${STAMP}.log"

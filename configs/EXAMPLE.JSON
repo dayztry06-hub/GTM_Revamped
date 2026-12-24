@@ -71,6 +71,10 @@
                 "FRAME_HZ": 120,
                 "LAND_DWELL_SCALE": 1,
                 "RELEASE_FALL": true,
+                "SUBPIXEL": true,
+                "LAND_SPREAD": 0.35,
+                "LIFT_CARRY": 1,
+                "REACH_JITTER": 0.05,
                 "RELEASE": "stay",
                 "RETURN_MS": 30,
                 "RELEASE_GRACE_MS": {"min": 90, "mean": 170, "max": 400, "sd": 55}
