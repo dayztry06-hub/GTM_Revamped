@@ -487,6 +487,7 @@ func hold_w(secs float64, scale float64, old_gating bool) (ts, ys []float64) {
 	if !old_gating { // commit 5 had the stock underdamped pair
 		w.spring.k, w.spring.c = wheel_spring_for(wheel_settle_ms)
 		w.set_tau(wheel_rise_tau_ms)
+		w.set_tail(wheel_tail_tau_ms, wheel_tail_mix)
 	}
 	lx, ly := cx+3, cy-4 // wheel_pos_last after a release: init + rand_offset
 	tx, ty := cx, cy-rng
@@ -614,6 +615,7 @@ func TestHzWheelWalkerTransitions(t *testing.T) {
 	var w wheel_walker
 	w.spring.k, w.spring.c = wheel_spring_for(wheel_settle_ms)
 	w.set_tau(wheel_rise_tau_ms)
+	w.set_tail(wheel_tail_tau_ms, wheel_tail_mix)
 	const cx, cy, rng = int32(300), int32(800), int32(180)
 	lx, ly := cx, cy
 	sent := 0

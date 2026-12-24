@@ -19,12 +19,13 @@ func b2i(b bool) int {
 type hz_wheel_motion struct {
 	k, c, rk, rc           float64
 	gmin, gmean, gmax, gsd float64
-	tau                    float64
+	tau, tau2, mix         float64
+	frame_hz               float64
 	glide                  bool
 }
 
 func hz_new_wheel_motion(p hz_params) hz_wheel_motion {
-	m := hz_wheel_motion{gmin: p.GraceMin, gmean: p.GraceMean, gmax: p.GraceMax, gsd: p.GraceSd, tau: p.WheelRiseTauMs, glide: p.ReleaseGlide}
+	m := hz_wheel_motion{gmin: p.GraceMin, gmean: p.GraceMean, gmax: p.GraceMax, gsd: p.GraceSd, tau: p.WheelRiseTauMs, tau2: p.WheelTailMs, mix: p.WheelTailMix, frame_hz: p.WheelFrameHz, glide: p.ReleaseGlide}
 	m.k, m.c = wheel_spring_for(p.WheelSettleMs)
 	m.rk, m.rc = wheel_spring_for(p.WheelReturnMs)
 	return m

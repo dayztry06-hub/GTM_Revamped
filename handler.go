@@ -790,10 +790,37 @@ func (self *TouchHandler) wheel_send(px, py, tx, ty, rx, ry int32, extra string)
 	}
 }
 
+// hz_wheel_frame is one stick position that is ready to be reported: where it is, the held
+// target and the log text. The panel loop below sends the newest one on its frame grid.
+type hz_wheel_frame struct {
+	ok             bool
+	px, py, tx, ty int32
+	rx, ry         int32
+	extra          string
+}
+
 func (self *TouchHandler) loop_handel_wasd_wheel() { //loop that handles the wasd mapped wheel and controls its release
 	var walker wheel_walker
 	var grace wheel_grace
 	var hold_tx, hold_ty int32 // last held direction target, where a thumb that stopped pushing stays
+	var clk hz_frame_clock
+	var pend hz_wheel_frame
+	next_phys := time.Now()
+	// emit reports a new position. Without FRAME_HZ it goes out at once (every 4 ms tick it
+	// changed); with it the frame grid below sends the newest one, and the landing frame
+	// goes out at once and starts the grid.
+	emit := func(wm *hz_wheel_motion, f hz_wheel_frame) {
+		f.ok = true
+		pend = f
+		if wm == nil || wm.frame_hz <= 0 {
+			self.wheel_send(f.px, f.py, f.tx, f.ty, f.rx, f.ry, f.extra)
+			return
+		}
+		if !clk.on {
+			self.wheel_send(f.px, f.py, f.tx, f.ty, f.rx, f.ry, f.extra)
+			clk.start(time.Now(), wm.frame_hz)
+		}
+	}
 	for {
 		select {
 		case <-global_close_signal:
@@ -805,6 +832,7 @@ func (self *TouchHandler) loop_handel_wasd_wheel() { //loop that handles the was
 			if rt := self.hz.Load(); rt != nil {
 				wm = &rt.wm
 				walker.set_tau(wm.tau)
+				walker.set_tail(wm.tau2, wm.mix)
 				if grace.on && wm.glide {
 					walker.spring.k, walker.spring.c = wm.rk, wm.rc // no key held: the thumb returns to the centre quickly
 				} else {
@@ -837,10 +865,11 @@ func (self *TouchHandler) loop_handel_wasd_wheel() { //loop that handles the was
 					self.wheel_pos_last_x, self.wheel_pos_last_y, self.wheel_init_x, self.wheel_init_y,
 					gtx, gty, chain, wscale)
 				if send {
-					self.wheel_send(px, py, gtx, gty, self.wheel_pos_last_x, self.wheel_pos_last_y, mode+walker.dbg())
+					emit(wm, hz_wheel_frame{px: px, py: py, tx: gtx, ty: gty, rx: self.wheel_pos_last_x, ry: self.wheel_pos_last_y, extra: mode + walker.dbg()})
 				}
 			} else if gate.state == gate_lift {
 				self.wasd_wheel_released = true //if the wasd target equals the wasd wheel start position the wheel counts as released
+				pend.ok = false
 				walker.reset()
 				self.wheel_pos_last_x = self.wheel_init_x + rand_offset()
 				self.wheel_pos_last_y = self.wheel_init_y + rand_offset()
@@ -858,7 +887,7 @@ func (self *TouchHandler) loop_handel_wasd_wheel() { //loop that handles the was
 						self.wheel_pos_last_x, self.wheel_pos_last_y, self.wheel_init_x, self.wheel_init_y,
 						wasd_wheel_target_x, wasd_wheel_target_y, chain, wscale)
 					if send {
-						self.wheel_send(px, py, wasd_wheel_target_x, wasd_wheel_target_y, self.wheel_pos_last_x, self.wheel_pos_last_y, "g=hold "+walker.dbg())
+						emit(wm, hz_wheel_frame{px: px, py: py, tx: wasd_wheel_target_x, ty: wasd_wheel_target_y, rx: self.wheel_pos_last_x, ry: self.wheel_pos_last_y, extra: "g=hold " + walker.dbg()})
 					}
 				} else {
 					shift_down := int32(0)
@@ -886,7 +915,31 @@ func (self *TouchHandler) loop_handel_wasd_wheel() { //loop that handles the was
 			if self.wheel_id != -1 && self.wasd_wheel_released && self.ls_wheel_released {
 				self.handel_wheel_action(Wheel_action_release, -1, -1) //wheel is currently down and both flags are released, so release it
 			}
-			time.Sleep(time.Duration(4) * time.Millisecond)
+			// next 4 ms physics tick. The deadline is kept, so the ticks stay 4 ms apart instead
+			// of 4.45 ms (Sleep overshoots on the phone), and while a stick contact is down the
+			// panel frames are sent on their own 120 Hz grid in between.
+			if wm == nil || wm.frame_hz <= 0 || !pend.ok || self.wheel_id == -1 {
+				clk.stop()
+			}
+			next_phys = next_phys.Add(4 * time.Millisecond)
+			if now := time.Now(); now.Sub(next_phys) > 40*time.Millisecond {
+				next_phys = now.Add(4 * time.Millisecond) // stalled: do not burst to catch up
+			}
+			for {
+				if self.wheel_id == -1 {
+					clk.stop() // released meanwhile: a frame now would land a new touch
+				}
+				deadline, frame := next_phys, false
+				if clk.on && clk.next().Before(deadline) {
+					deadline, frame = clk.next(), true
+				}
+				hz_wait(deadline, clk.on)
+				if !frame {
+					break
+				}
+				self.wheel_send(pend.px, pend.py, pend.tx, pend.ty, pend.rx, pend.ry, pend.extra)
+				clk.advance(time.Now())
+			}
 		}
 	}
 }

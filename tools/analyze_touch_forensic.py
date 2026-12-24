@@ -245,7 +245,9 @@ def key_positions(hdr):
 
 
 def pick_rotation(panel, contacts, cfg):
-    """the header rotation wins unless no contact lands near the configured stick under it"""
+    """count first landings near the configured stick for every rotation. the header rotation
+    is kept unless another one is clearly better (the capture can run while the foreground
+    app is in another orientation, so the header value is only a hint)"""
     if cfg is None or not contacts:
         return panel.rot
     cx, cy, rng, srng = cfg
@@ -258,9 +260,11 @@ def pick_rotation(panel, contacts, cfg):
             if math.hypot(x - cx, y - cy) < reach:
                 n += 1
         return n
-    if score(panel.rot) > 0:
+    sc = {r: score(r) for r in (0, 1, 2, 3)}
+    best = max(sc, key=lambda r: (sc[r], r == panel.rot))
+    if sc[panel.rot] >= 0.8 * sc[best]:
         return panel.rot
-    return max((0, 1, 2, 3), key=score)
+    return best
 
 
 # ------------------------------------------------------------------ stick contact metrics
@@ -904,7 +908,8 @@ def analyse(path, mapper_csv=None, rotation=None):
         per_phase.append((ph['name'], cs, syn))
         allc += cs
     if rotation is None:
-        panel.rot = pick_rotation(panel, allc, cfg)
+        stick_ph = [c for n_, cs_, _ in per_phase if n_ in ('sprint_w', 'walk_w', 'dirs', 'flick', 'stopgo') for c in cs_]
+        panel.rot = pick_rotation(panel, stick_ph or allc, cfg)
     o.p('rotation used: %d, contacts: %d over %d phase(s)' % (panel.rot, len(allc), len(phases)))
 
     all_items, ph_items = [], {}

@@ -149,6 +149,7 @@ func TestHzWheelSettleSpeed(t *testing.T) {
 		var w wheel_walker
 		w.spring.k, w.spring.c = wheel_spring_for(wheel_settle_ms)
 		w.set_tau(wheel_rise_tau_ms)
+		w.set_tail(wheel_tail_tau_ms, wheel_tail_mix)
 		cx, cy := int32(300), int32(800)
 		lx, ly := cx, cy
 		var t98, over float64
@@ -184,6 +185,7 @@ func TestHzSprintEndpointDrift(t *testing.T) {
 		var w wheel_walker
 		w.spring.k, w.spring.c = wheel_spring_for(wheel_settle_ms)
 		w.set_tau(wheel_rise_tau_ms)
+		w.set_tail(wheel_tail_tau_ms, wheel_tail_mix)
 		lx, ly := cx, cy
 		var lat, rad []float64
 		for i := 0; i < 30*250; i++ {
@@ -215,6 +217,7 @@ func TestHzGlideToCentre(t *testing.T) {
 	var w wheel_walker
 	w.spring.k, w.spring.c = wheel_spring_for(wheel_settle_ms)
 	w.set_tau(wheel_rise_tau_ms)
+	w.set_tail(wheel_tail_tau_ms, wheel_tail_mix)
 	lx, ly := cx, cy
 	var py int32
 	for i := 0; i < 500; i++ { // sprint W held for 2 s
@@ -242,10 +245,10 @@ func TestHzGlideToCentre(t *testing.T) {
 
 func TestHzWheelMotionConfig(t *testing.T) {
 	p, _, err := hz_build_params("competitive", nil, map[string]any{"WHEEL_MOTION": map[string]any{
-		"SETTLE_MS": 150.0, "RETURN_MS": 90.0, "RISE_TAU_MS": 120.0, "RELEASE": "glide",
+		"SETTLE_MS": 150.0, "RETURN_MS": 90.0, "RISE_TAU_MS": 120.0, "RELEASE": "glide", "RISE_TAIL_MS": 200.0, "RISE_TAIL_MIX": 0.3, "FRAME_HZ": 144.0,
 		"RELEASE_GRACE_MS": map[string]any{"min": 60.0, "mean": 120.0, "max": 300.0, "sd": 40.0},
 	}})
-	if err != nil || p.WheelSettleMs != 150 || p.WheelReturnMs != 90 || p.WheelRiseTauMs != 120 || !p.ReleaseGlide || p.GraceMin != 60 || p.GraceMean != 120 || p.GraceMax != 300 || p.GraceSd != 40 {
+	if err != nil || p.WheelSettleMs != 150 || p.WheelReturnMs != 90 || p.WheelRiseTauMs != 120 || !p.ReleaseGlide || p.WheelTailMs != 200 || p.WheelTailMix != 0.3 || p.WheelFrameHz != 144 || p.GraceMin != 60 || p.GraceMean != 120 || p.GraceMax != 300 || p.GraceSd != 40 {
 		t.Fatalf("config not applied: %v %+v", err, p)
 	}
 	if p, _, err = hz_build_params("competitive", nil, map[string]any{"WHEEL_MOTION": map[string]any{
@@ -257,6 +260,10 @@ func TestHzWheelMotionConfig(t *testing.T) {
 		{"SETTLE_MS": 5.0},
 		{"RISE_TAU_MS": 5.0},
 		{"RISE_TAU_MS": 5000.0},
+		{"RISE_TAIL_MIX": 1.5},
+		{"RISE_TAIL_MIX": 0.5, "RISE_TAIL_MS": 5.0},
+		{"FRAME_HZ": 10.0},
+		{"FRAME_HZ": 5000.0},
 		{"RETURN_MS": 5000.0},
 		{"RELEASE_GRACE_MS": map[string]any{"min": 300.0, "mean": 200.0, "max": 100.0, "sd": 10.0}},
 		{"RELEASE_GRACE_MS": map[string]any{"min": 50.0, "mean": 100.0, "max": 200.0, "sd": 0.0}},
@@ -400,6 +407,7 @@ func TestHzDumpWheelCapture(t *testing.T) {
 		var g wheel_grace
 		var w wheel_walker
 		w.set_tau(m.tau)
+		w.set_tail(m.tau2, m.mix)
 		hold_x, hold_y := cx, cy
 		t0 := time.Unix(1000, 0)
 		down := false
@@ -484,6 +492,7 @@ func TestHzRiseMatchesRealThumb(t *testing.T) {
 		var w wheel_walker
 		w.spring.k, w.spring.c = k, c
 		w.set_tau(wheel_rise_tau_ms)
+		w.set_tail(wheel_tail_tau_ms, wheel_tail_mix)
 		lx, ly := cx, cy
 		var series []float64
 		for i := 0; i < 200; i++ {
@@ -519,4 +528,76 @@ func TestHzRiseMatchesRealThumb(t *testing.T) {
 		}
 	}
 	t.Logf("worst gap %.3f", worst)
+}
+
+func TestHzFrameClockGrid(t *testing.T) {
+	var c hz_frame_clock
+	t0 := time.Unix(1000, 0)
+	c.start(t0, 120)
+	var gaps []float64
+	prev := t0
+	for i := 0; i < 600; i++ {
+		n := c.next()
+		gaps = append(gaps, float64(n.Sub(prev))/1e6)
+		prev = n
+		c.advance(n)
+	}
+	mean := 0.0
+	for _, g := range gaps {
+		mean += g / float64(len(gaps))
+		if g < 8.33-0.26 || g > 8.33+0.26 {
+			t.Fatalf("gap %.3f ms outside the real 8.33 +- 0.25", g)
+		}
+	}
+	if math.Abs(mean-1000.0/120) > 0.005 {
+		t.Errorf("mean gap %.4f ms, want 8.3333 (the grid must not drift)", mean)
+	}
+	if p10, p90 := hz_pct(gaps, 0.1), hz_pct(gaps, 0.9); p90-p10 > 0.35 {
+		t.Errorf("gap spread p10 %.3f p90 %.3f, real was 8.26..8.41", p10, p90)
+	}
+	// a stall of 50 ms restarts the grid instead of sending a burst
+	now := c.next().Add(50 * time.Millisecond)
+	c.advance(now)
+	if d := c.next().Sub(now); d < 7*time.Millisecond || d > 10*time.Millisecond {
+		t.Errorf("after a stall the next frame is %v away", d)
+	}
+}
+
+// The stick rise through the whole walker with the slow tail, against the real curve, at
+// the ramp scale of the game (0.3 spring noise like the live config).
+func TestHzRiseTailBeatsSingleLag(t *testing.T) {
+	worst := func(tau, tau2, mix float64) float64 {
+		const cx, cy, rng = int32(300), int32(800), int32(307)
+		k, c := wheel_spring_for(wheel_settle_ms)
+		var w wheel_walker
+		w.spring.k, w.spring.c = k, c
+		w.set_tau(tau)
+		w.set_tail(tau2, mix)
+		lx, ly := cx, cy
+		var series []float64
+		for i := 0; i < 200; i++ {
+			var py int32
+			lx, ly, _, py, _ = w.tick(lx, ly, cx, cy, cx, cy-rng, true, 0)
+			series = append(series, float64(cy-py)/float64(rng))
+		}
+		i0 := 0
+		for i, v := range series {
+			if v*float64(rng) > 3 {
+				i0 = i
+				break
+			}
+		}
+		m := 0.0
+		for ms, rv := range real_rise {
+			if j := i0 + ms/4; j < len(series) {
+				m = math.Max(m, math.Abs(series[j]-rv))
+			}
+		}
+		return m
+	}
+	single, two := worst(72, 0, 0), worst(wheel_rise_tau_ms, wheel_tail_tau_ms, wheel_tail_mix)
+	t.Logf("worst gap to the real rise: single lag %.3f, lag + tail %.3f", single, two)
+	if two >= single || two > 0.03 {
+		t.Errorf("lag + tail %.3f is not better than the single lag %.3f", two, single)
+	}
 }

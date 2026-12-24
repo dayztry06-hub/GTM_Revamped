@@ -133,9 +133,12 @@ const wheel_step_val = int32(60)
 // distance after ms" into that pair (4 ms ticks). Commit 6 used 400 ms, which
 // felt slow; the defaults are UNCALIBRATED until a joystick capture is analysed.
 const (
-	wheel_settle_ms   = 30.0 // finger inertia after the rise lag: time to 98.5% of a step
-	wheel_return_ms   = 30.0 // same, while the release grace returns to the centre
-	wheel_rise_tau_ms = 72.0 // first order rise of the stick: fitted to real sprint pushes (see tools)
+	wheel_settle_ms   = 30.0  // finger inertia after the rise lag: time to 98.5% of a step
+	wheel_return_ms   = 30.0  // same, while the release grace returns to the centre
+	wheel_rise_tau_ms = 30.0  // fast part of the stick rise, fitted with the tail below to the real sprint pushes
+	wheel_tail_tau_ms = 110.0 // slow part of the rise
+	wheel_tail_mix    = 0.6   // share of the output that follows the slow part
+	wheel_frame_hz    = 120.0 // report rate of the held stick contact: the panel scans at 120 Hz
 )
 
 func wheel_spring_for(ms float64) (k, c float64) {
@@ -177,6 +180,26 @@ type wheel_walker struct {
 	tau    float64
 	lx, ly float64
 	lseed  bool
+	// optional second, slower lag blended in: a real push leaves fast and then crawls the
+	// last 10 percent, which one time constant cannot do
+	alpha2   float64
+	tau2     float64
+	mix      float64
+	l2x, l2y float64
+	lseed2   bool
+}
+
+// set_tail adds the slow lag: share mix of the output follows a lag of tau2 ms (0 = off).
+func (w *wheel_walker) set_tail(tau2, mix float64) {
+	if tau2 == w.tau2 && mix == w.mix {
+		return
+	}
+	w.tau2, w.mix = tau2, mix
+	if tau2 <= 0 || mix <= 0 {
+		w.alpha2, w.mix = 0, 0
+		return
+	}
+	w.alpha2 = 1 - math.Exp(-4.0/tau2)
 }
 
 // set_tau sets the rise time constant in ms, 0 turns the stage off.
@@ -202,6 +225,7 @@ func (w *wheel_walker) reset() {
 	w.spring.reset()
 	w.have = false
 	w.lseed = false
+	w.lseed2 = false
 }
 
 // tick advances one tick. last is the ramp position (the caller keeps it), the
@@ -228,7 +252,17 @@ func (w *wheel_walker) tick(last_x, last_y, init_x, init_y, target_x, target_y i
 		}
 		w.lx += (float64(tx) - w.lx) * w.alpha
 		w.ly += (float64(ty) - w.ly) * w.alpha
-		tx, ty = int32(math.Round(w.lx)), int32(math.Round(w.ly))
+		ox, oy := w.lx, w.ly
+		if w.alpha2 > 0 {
+			if !w.lseed2 {
+				w.l2x, w.l2y, w.lseed2 = float64(last_x), float64(last_y), true
+			}
+			w.l2x += (float64(tx) - w.l2x) * w.alpha2
+			w.l2y += (float64(ty) - w.l2y) * w.alpha2
+			ox = (1-w.mix)*w.lx + w.mix*w.l2x
+			oy = (1-w.mix)*w.ly + w.mix*w.l2y
+		}
+		tx, ty = int32(math.Round(ox)), int32(math.Round(oy))
 	}
 	px, py = w.spring.follow(tx, ty, scale)
 	send = !w.have || px != w.px || py != w.py
