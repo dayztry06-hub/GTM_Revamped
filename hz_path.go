@@ -38,7 +38,7 @@ type hz_thumb_path struct {
 
 var (
 	path_sigma_deg  = 3.3   // aim error per hold, sd in degrees, for holds along the horizontal
-	path_sigma_v    = 8.0   // same along the vertical
+	path_sigma_v    = 4.0   // same along the vertical (real is looser, kept at half so a held W or S stays tight)
 	path_limit_deg  = 13.0  // bound of it
 	path_sigma_r    = 0.04  // reach error per hold, share
 	path_limit_r    = 0.09  // bound of it
@@ -46,7 +46,7 @@ var (
 	path_wander_r   = 0.012 // same for the reach, share
 	path_wander_tau = 90.0  // ticks (360 ms)
 	path_kh         = 0.077 // bulge of a horizontal move through the middle, share of the chord (real strafe 0.05, in play 0.06 to 0.08)
-	path_kv         = 0.176 // bulge of a vertical move through the middle (real 0.10 to 0.12)
+	path_kv         = 0.12  // bulge of a vertical move through the middle (real 0.10 to 0.12, held at about 0.08 on purpose, a held W or S should not look bent)
 	path_ko         = 1.0   // share of the circle's own bulge that a move along the ring keeps
 	path_tau_b      = 4.3   // ticks (17 ms): how fast the bulge follows its target
 	path_bulge_max  = 100.0 // px, no move bows further than this (real p90: 0.3 of a 350 px move)

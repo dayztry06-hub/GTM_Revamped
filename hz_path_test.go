@@ -127,7 +127,7 @@ func TestHzPathHoldStaysNearTheKey(t *testing.T) {
 
 func TestHzPathConfigKeys(t *testing.T) {
 	p := hz_default_params()
-	if p.WheelPathScale != 1 || p.WheelPathLean != 3 {
+	if p.WheelPathScale != 1 || p.WheelPathLean != 2 {
 		t.Fatalf("defaults %v %v", p.WheelPathScale, p.WheelPathLean)
 	}
 	var legacy []string

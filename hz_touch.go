@@ -138,7 +138,7 @@ func hz_default_params() hz_params {
 		FloorMs: 150, FloorDelayMin: 50, FloorDelayMax: 150,
 		ClockEpsMs: 2, ClockDitherMin: 2, ClockDitherMax: 6,
 		GapMin: 50, GapP50: 183, GapP95: 1651,
-		WheelSettleMs: wheel_settle_ms, WheelReturnMs: wheel_return_ms, WheelRiseTauMs: wheel_rise_tau_ms, WheelTailMs: wheel_tail_tau_ms, WheelTailMix: wheel_tail_mix, WheelFrameHz: wheel_frame_hz, WheelLandDwell: 1, ReleaseFall: true, WheelSubpx: true, WheelLandSpread: 0.35, ReleaseCarry: 1, WheelReachJitter: 0.05, WheelPathScale: 1, WheelPathLean: 3,
+		WheelSettleMs: wheel_settle_ms, WheelReturnMs: wheel_return_ms, WheelRiseTauMs: wheel_rise_tau_ms, WheelTailMs: wheel_tail_tau_ms, WheelTailMix: wheel_tail_mix, WheelFrameHz: wheel_frame_hz, WheelLandDwell: 1, ReleaseFall: true, WheelSubpx: true, WheelLandSpread: 0.35, ReleaseCarry: 1, WheelReachJitter: 0.05, WheelPathScale: 1, WheelPathLean: 2,
 		GraceMin: 90, GraceMean: 170, GraceMax: 400, GraceSd: 55,
 	}
 }

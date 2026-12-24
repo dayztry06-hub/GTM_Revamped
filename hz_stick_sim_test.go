@@ -160,7 +160,7 @@ func TestHzSimDump(t *testing.T) {
 		t.Skip("HZ_SIM_OUT not set")
 	}
 	simApplySet(t, os.Getenv("HZ_SIM_SET"))
-	scale, lean := 1.0, 3.0
+	scale, lean := 1.0, 2.0
 	if v, err := strconv.ParseFloat(os.Getenv("HZ_SIM_SCALE"), 64); err == nil {
 		scale = v
 	}

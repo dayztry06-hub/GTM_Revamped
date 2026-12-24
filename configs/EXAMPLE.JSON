@@ -76,7 +76,7 @@
                 "LIFT_CARRY": 1,
                 "REACH_JITTER": 0.05,
                 "PATH_SCALE": 1,
-                "PATH_LEAN_DEG": 3,
+                "PATH_LEAN_DEG": 2,
                 "RELEASE": "stay",
                 "RETURN_MS": 30,
                 "RELEASE_GRACE_MS": {"min": 90, "mean": 170, "max": 400, "sd": 55}
