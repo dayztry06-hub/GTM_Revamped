@@ -2,12 +2,35 @@
 # Records the touch panel while you work through 16 guided phases (about 9 minutes).
 #   bash capture_touch_forensic.sh real     (mapper stopped, your own thumb on the glass)
 #   bash capture_touch_forensic.sh mapper   (mapper running, keyboard and mouse; also copies the mapper csv)
-# Output: /sdcard/Download/touch_forensic_<mode>_<tag>_<time>.log  (and for mapper the csv)
+#   bash capture_touch_forensic.sh real_game [minutes]    your own thumb IN THE GAME, 5 minutes by default
+#   bash capture_touch_forensic.sh mapper_game [minutes]  mapper running, keyboard IN THE GAME
+# The two game modes record one long phase (free_game) after a 20 second countdown so you can switch to the game
+# (spoken cues when termux-tts-speak exists, a bell at the start and end), and sample the display refresh rate
+# and the foreground app every 5 seconds into an ### ENV section. Termux keeps running in the background.
+# Output: /sdcard/Download/touch_forensic_<mode>_<tag>_<time>.log  (and for mapper modes the csv)
 # The log has a header (device, panel axes, layout stick and buttons) and one getevent -lt block per phase.
 # Each phase starts with a 3 second countdown, a bell, and the same text on screen (and spoken when
 # termux-tts-speak exists). Hands off the screen during the countdown.
 MODE="${1:-real}"
 TAG="__TAG__"
+# notify "title" "text": a heads-up notification, a toast over whatever app is in front, a short buzz and speech,
+# so the phases can be followed from inside the game. Needs the Termux:API app and  pkg install termux-api
+# (without them only the terminal text and the bell remain). Every call runs in the background.
+notify() {
+  printf '\a'
+  if command -v termux-notification >/dev/null 2>&1; then
+    termux-notification --id 7007 --title "$1" --content "$2" --priority max --vibrate 150,100,150 </dev/null >/dev/null 2>&1 &
+  fi
+  if command -v termux-toast >/dev/null 2>&1; then
+    termux-toast -g top -b "#202020" -c "#ffffff" -s "$1: $2" </dev/null >/dev/null 2>&1 &
+  fi
+  if command -v termux-tts-speak >/dev/null 2>&1; then
+    termux-tts-speak "$1. $2" </dev/null >/dev/null 2>&1 &
+  fi
+}
+if ! command -v termux-notification >/dev/null 2>&1; then
+  echo "no popups: install the Termux:API app and run  pkg install termux-api  to get notifications and toasts"
+fi
 CFG="${HZ_CFG:-/data/local/tmp/game_hz.json}"
 STAMP="$(date +%Y%m%d_%H%M%S)"
 OUT="/sdcard/Download/touch_forensic_${MODE}_${TAG}_${STAMP}.log"
@@ -56,7 +79,17 @@ CDRIFT="$(printf '%s' "$FLAT" | grep -o '"DRIFT_SCALE":{[^{}]*}' | head -1)"
   printf '%s\n' "$ABS"
 } > "$OUT"
 
-if [ "$MODE" = real ]; then
+GAME=0
+case "$MODE" in *_game) GAME=1 ;; esac
+MINS="${2:-5}"
+if [ "$GAME" = 1 ]; then
+  case "$MODE" in
+    real_game)   TXT="play your normal match with your own thumb: move with the stick, strafe, sprint, fight, use the buttons" ;;
+    mapper_game) TXT="play your normal match with keyboard and mouse through the mapper: move, strafe, sprint, fight, use the buttons" ;;
+    *) echo "unknown mode $MODE"; exit 1 ;;
+  esac
+  echo "free_game|${HZ_GAME_SECS:-$((MINS * 60))}|$TXT" > "$WORK/phases"
+elif [ "$MODE" = real ]; then
 cat > "$WORK/phases" <<'EOF'
 rest|6|hands off the screen completely, do not touch anything
 sprint_w|35|push the stick straight up to the sprint ring, hold about 3 seconds, lift, wait 1 second, repeat
@@ -103,21 +136,53 @@ while IFS='|' read -r NAME SECS TXT; do
   echo
   echo "[$N/$TOTAL] $NAME ($SECS s)"
   echo "    $TXT"
-  printf '\a'
-  if command -v termux-tts-speak >/dev/null 2>&1; then
-    termux-tts-speak "$NAME. $TXT" >/dev/null 2>&1 </dev/null &
+  if [ "$GAME" = 1 ]; then
+    CD="${HZ_COUNTDOWN:-20}"
+    echo "    open the game now, recording starts in $CD seconds and runs $MINS minutes"
+    notify "SWITCH TO THE GAME" "recording starts in $CD seconds, runs $((SECS / 60)) min $((SECS % 60)) s"
+    sleep "$CD"
+    echo
+    notify "RECORDING" "$TXT"
+    touch "$WORK/rec"
+    (
+      TICK=0
+      while [ -e "$WORK/rec" ]; do
+        TICK=$((TICK + 1)); EL=$((TICK * 5 - 5))
+        if [ "$EL" -gt 0 ] && [ $((EL % 60)) -eq 0 ] && [ "$EL" -lt "$SECS" ]; then
+          notify "RECORDING" "minute $((EL / 60)) done, $(( (SECS - EL + 59) / 60 )) to go"
+        fi
+        if [ "$EL" -eq $((SECS - 30 - (SECS - 30) % 5)) ] && [ "$SECS" -gt 60 ]; then
+          notify "RECORDING" "30 seconds left, keep playing"
+        fi
+        T="$(date +%s.%N)"
+        D="$(su -c 'dumpsys display' 2>/dev/null | grep -i -m6 'mActiveMode\|activeMode\|renderFrameRate\|mRefreshRate' | cut -c1-240 | tr '\n' '~')"
+        S="$(su -c 'dumpsys SurfaceFlinger' 2>/dev/null | grep -i -m4 'refresh rate\|activeMode\|vsyncPeriod' | cut -c1-200 | tr '\n' '~')"
+        F="$(su -c 'dumpsys window' 2>/dev/null | grep -m1 mCurrentFocus | cut -c1-160)"
+        echo "$T|$D|$S|$F" >> "$WORK/env"
+        sleep 5
+      done
+    ) </dev/null >/dev/null 2>&1 &
+  else
+    notify "$NAME ($SECS s)" "$TXT"
+    for i in 3 2 1; do printf ' %s' "$i"; sleep 1; done
+    echo
   fi
-  for i in 3 2 1; do printf ' %s' "$i"; sleep 1; done
-  echo
   printf '\a'
   echo "GO"
   su -c "timeout $SECS getevent -lt $DEV" > "$WORK/$NAME.raw" 2>/dev/null </dev/null
+  rm -f "$WORK/rec"
+  if [ "$GAME" = 1 ]; then
+    notify "DONE" "recording finished, you can leave the game and open Termux"
+  fi
   { echo "### PHASE $NAME"; cat "$WORK/$NAME.raw"; } >> "$OUT"
   printf '\a'
   echo "done $NAME"
 done < "$WORK/phases"
 
-if [ "$MODE" = mapper ]; then
+if [ -s "$WORK/env" ]; then
+  { echo "### ENV"; cat "$WORK/env"; } >> "$OUT"
+fi
+case "$MODE" in mapper|mapper_game)
   CSV="$(su -c 'ls -t /data/local/tmp/forensic_*.csv 2>/dev/null | head -1')"
   if [ -n "$CSV" ]; then
     DST="/sdcard/Download/forensic_mapper_${TAG}_${STAMP}.csv"
@@ -125,8 +190,8 @@ if [ "$MODE" = mapper ]; then
     echo "mapper csv: $DST"
   else
     echo "no mapper forensic csv found in /data/local/tmp"
-  fi
-fi
+  fi ;;
+esac
 rm -rf "$WORK"
 echo
 echo "saved: $OUT"

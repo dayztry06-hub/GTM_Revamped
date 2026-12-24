@@ -94,6 +94,11 @@ def read_capture(path):
                 sect = 'h'
             elif line.startswith('### AXES'):
                 sect = 'a'
+            elif line.startswith('### ENV'):
+                sect = 'e'
+                hdr['_env'] = []
+            elif sect == 'e' and line.startswith('### PHASE'):
+                pass
             elif line.startswith('### PHASE'):
                 parts = line.split(None, 2)
                 cur = {'name': parts[2].strip() if len(parts) > 2 else 'phase', 'lines': []}
@@ -104,6 +109,8 @@ def read_capture(path):
                 hdr[k.strip()] = v.strip()
             elif sect == 'a':
                 axes.append(line)
+            elif sect == 'e':
+                hdr['_env'].append(line)
             elif sect == 'p':
                 cur['lines'].append(line)
             elif sect is None and EV.search(line):  # a bare getevent log
@@ -759,6 +766,10 @@ def report_frames(o, name, syn, items):
     o.p('\n== %s: report cadence' % name)
     o.metric(name + '.dt_solo_ms', solo, ' ms', 2, 'frame gap, one finger down')
     o.metric(name + '.dt_multi_ms', multi, ' ms', 2, 'frame gap, two or more fingers')
+    for lab, v in (('one finger', solo), ('two or more fingers', multi)):
+        if len(v) >= 20:
+            med = pct(sorted(v), .5)
+            o.p('  report rate, %-20s %.1f Hz (median gap %.2f ms, %.1f%% of gaps within 10%% of it)' % (lab, 1000.0 / med, med, 100.0 * sum(1 for x in v if abs(x - med) <= 0.1 * med) / len(v)))
 
 
 def report_combo(o, name, sticks, presses):
@@ -900,6 +911,17 @@ def analyse(path, mapper_csv=None, rotation=None):
     else:
         o.p('no stick config in the header: the stick is taken as any contact that lands in the lower left')
     o.p('mapped buttons in the header: %d' % len(keys))
+    env = hdr.get('_env') or []
+    if env:
+        o.p('display and foreground app, %d samples 5 s apart (### ENV):' % len(env))
+        for idx, lab in ((1, 'display'), (2, 'surfaceflinger'), (3, 'focus')):
+            cnt = {}
+            for ln in env:
+                parts = ln.split('|')
+                if len(parts) > idx:
+                    cnt[parts[idx].strip()] = cnt.get(parts[idx].strip(), 0) + 1
+            for k, n in sorted(cnt.items(), key=lambda kv: -kv[1])[:4]:
+                o.p('  %-14s x%-3d %s' % (lab, n, k.replace('~', ' / ')[:200]))
     if axes:
         o.p('panel axes: ' + ' | '.join(a.strip() for a in axes if 'ABS_MT' in a)[:500])
     per_phase, allc = [], []
