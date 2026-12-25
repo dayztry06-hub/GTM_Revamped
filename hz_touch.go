@@ -113,8 +113,11 @@ func hz_competitive_classes() (click, press, wheel, drag hz_class) {
 	press = hz_class{DriftBound: 0.5, DriftTheta: 0.4, DriftSigma: 0.2, DriftStepMin: 500, DriftStepMax: 1000, DriftCutHz: 3,
 		Level: hz_range{2.8, 12.5, 8.8}, LevelSd: 2.6, Scale: 1, Micro: hz_micro_tuned}
 	wheel = hz_class{Level: hz_range{4.5, 20.5, 11.9}, LevelSd: 2.9, Scale: 1}
+	// the level and wander of a swipe come from the 212 camera contacts of the in game capture (hill climb in
+	// /tmp/hc/press_fit.py, see the commit message): the level moves by several units inside one contact.
 	drag = hz_class{DriftBound: 0.5, DriftTheta: 0.4, DriftSigma: 0.2, DriftStepMin: 100, DriftStepMax: 250, DriftCutHz: 3,
-		Level: hz_range{4.5, 20.5, 10.3}, LevelSd: 2.9, Scale: 1}
+		Level: hz_range{4.5, 20.5, 10.1}, LevelSd: 1.92, Scale: 1,
+		WanderSd: 2.634, WanderTau: 531.4, WanderVar: 1.108, Revert: 0.1137}
 	return
 }
 
@@ -221,31 +224,43 @@ type hz_sample struct {
 // in real_touches.log. It is pure: it only needs the times it is asked about,
 // so tests drive it with a virtual clock and the runtime with real sleeps.
 type hz_touch_gen struct {
-	wander_k int
-	p        *hz_params
-	pl       hz_touch_plan
-	r        *hz_rng
-	dn       *hz_drift2
-	mi       *hz_micro
-	lift     hz_lift
-	mp       hz_micro_params // planned lazily at the first falling frame: it needs the hold time
-	mk       float64
-	lr       *hz_rng
-	lplanned bool
-	dx, dy   float64
-	vals     []int32 // value of every frame generated so far
-	fd       int     // first falling frame, <0 while an open ended hold has not been released
-	off      float64 // slow level wander
-	k        int     // next frame for next()
-	done     bool
-	started  bool
+	wander_k  int
+	p         *hz_params
+	pl        hz_touch_plan
+	r         *hz_rng
+	dn        *hz_drift2
+	mi        *hz_micro
+	lift      hz_lift
+	mp        hz_micro_params // planned lazily at the first falling frame: it needs the hold time
+	mk        float64
+	lr        *hz_rng
+	lplanned  bool
+	dx, dy    float64
+	vals      []int32 // value of every frame generated so far
+	fd        int     // first falling frame, <0 while an open ended hold has not been released
+	off       float64 // slow level wander
+	wsd, wtau float64 // its sd and correlation time
+	rv        float64 // pull of the zigzag back to the level
+	k         int     // next frame for next()
+	done      bool
+	started   bool
 }
 
 // hz_new_touch_gen builds the generator for one touch of gesture class cls.
 // with_drift=false (drags) leaves position to the caller. Taps shorter than
 // 150 ms get no position drift: every tap in the log is perfectly still.
 func hz_new_touch_gen(r *hz_rng, p *hz_params, pl hz_touch_plan, cls hz_class, with_drift bool) *hz_touch_gen {
-	g := &hz_touch_gen{p: p, pl: pl, r: r, fd: -1}
+	g := &hz_touch_gen{p: p, pl: pl, r: r, fd: -1, wsd: p.MajorWanderSd, wtau: p.MajorWanderTau, rv: p.MajorRevert}
+	if cls.Revert > 0 {
+		g.rv = cls.Revert
+	}
+	if cls.WanderSd > 0 && cls.WanderTau > 0 {
+		g.wsd, g.wtau = cls.WanderSd, cls.WanderTau
+		if cls.WanderVar > 0 {
+			g.wsd *= math.Exp(cls.WanderVar*r.norm() - cls.WanderVar*cls.WanderVar/2)
+		}
+		g.off = g.wsd * r.norm() // a swipe starts anywhere in the stationary spread of its level
+	}
 	if with_drift && cls.Micro.Rate > 0 {
 		g.mi = hz_new_micro(r.fork(), cls.Micro, cls.sc())
 		g.mp, g.mk, g.lr = cls.Micro, cls.sc(), r.fork()
@@ -348,7 +363,7 @@ func (g *hz_touch_gen) fill(f int) {
 		default:
 			// zigzag step towards the (slowly wandering) level
 			lv := g.level_at(k)
-			pu := hz_clamp(0.5+g.p.MajorRevert*(lv-float64(last)), 0.03, 0.97)
+			pu := hz_clamp(0.5+g.rv*(lv-float64(last)), 0.03, 0.97)
 			if g.r.f64() < pu {
 				v = float64(last + g.step_mag(true))
 			} else {
@@ -383,8 +398,8 @@ func (g *hz_touch_gen) fill(f int) {
 func (g *hz_touch_gen) level_at(k int) float64 {
 	if k != g.wander_k {
 		g.wander_k = k
-		tau := g.p.MajorWanderTau / g.p.TickMs
-		g.off += -g.off/tau + g.p.MajorWanderSd*math.Sqrt(2/tau)*g.r.norm()
+		tau := g.wtau / g.p.TickMs
+		g.off += -g.off/tau + g.wsd*math.Sqrt(2/tau)*g.r.norm()
 	}
 	return g.pl.level + g.off
 }

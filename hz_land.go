@@ -18,10 +18,12 @@ type hz_land_params struct {
 	TailMul float64 // sd multiplier of the wide part
 	Cap     float64 // px, no landing is further from the button centre than this
 	Rho     float64 // correlation with the previous landing on the same button
+	// PointerScale is the share of that spread the vpointer click uses: the pointer aims at small things.
+	PointerScale float64
 }
 
 func hz_land_defaults() hz_land_params {
-	return hz_land_params{Scale: 1, SdX: 16, Aspect: 0.85, Tail: 0.35, TailMul: 1.4, Cap: 50, Rho: 0.41}
+	return hz_land_params{Scale: 1, SdX: 16, Aspect: 0.85, Tail: 0.35, TailMul: 1.4, Cap: 50, Rho: 0.41, PointerScale: 0.5}
 }
 
 // hz_lander hands out landing offsets, one correlated series per key.

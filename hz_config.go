@@ -148,6 +148,7 @@ func hz_apply_config(p *hz_params, b map[string]any, legacy *[]string) {
 		hz_set(&p.Land.TailMul, ld, "TAIL_MUL")
 		hz_set(&p.Land.Cap, ld, "CAP")
 		hz_set(&p.Land.Rho, ld, "RHO")
+		hz_set(&p.Land.PointerScale, ld, "POINTER_SCALE")
 	}
 	if wm := hz_sub(b, "WHEEL_MOTION"); wm != nil {
 		hz_set(&p.WheelSettleMs, wm, "SETTLE_MS")
@@ -208,7 +209,7 @@ func hz_check(p *hz_params) error {
 	if p.TapMin < 10 || p.TapMax <= p.TapMin || p.TapMean < p.TapMin || p.TapMean > p.TapMax || p.TapSd <= 0 {
 		return fmt.Errorf("TAP_DURATION_MS min %v mean %v max %v sigma %v", p.TapMin, p.TapMean, p.TapMax, p.TapSd)
 	}
-	if p.Land.Scale < 0 || p.Land.Scale > 2 || p.Land.SdX < 0 || p.Land.SdX > 40 || p.Land.Aspect < 0.3 || p.Land.Aspect > 2 || p.Land.Tail < 0 || p.Land.Tail > 0.9 || p.Land.TailMul < 1 || p.Land.TailMul > 3 || p.Land.Cap < 0 || p.Land.Cap > 150 || p.Land.Rho < 0 || p.Land.Rho > 0.95 {
+	if p.Land.Scale < 0 || p.Land.Scale > 2 || p.Land.SdX < 0 || p.Land.SdX > 40 || p.Land.Aspect < 0.3 || p.Land.Aspect > 2 || p.Land.Tail < 0 || p.Land.Tail > 0.9 || p.Land.TailMul < 1 || p.Land.TailMul > 3 || p.Land.Cap < 0 || p.Land.Cap > 150 || p.Land.Rho < 0 || p.Land.Rho > 0.95 || p.Land.PointerScale < 0 || p.Land.PointerScale > 2 {
 		return fmt.Errorf("LANDING: SCALE %v (0 = legacy, up to 2) SD_X %v (0..40) ASPECT %v (0.3..2) TAIL %v (0..0.9) TAIL_MUL %v (1..3) CAP %v (0..150) RHO %v (0..0.95)", p.Land.Scale, p.Land.SdX, p.Land.Aspect, p.Land.Tail, p.Land.TailMul, p.Land.Cap, p.Land.Rho)
 	}
 	if p.WheelSettleMs < 15 || p.WheelSettleMs > 1500 || p.WheelReturnMs < 15 || p.WheelReturnMs > 800 {

@@ -23,6 +23,7 @@ type TouchHandler struct {
 	u_input                 chan *u_input_control_pack  //channel that sends u_input control signals
 	map_on                  bool                        //mapping mode switch
 	view_id                 int32                       //touch ID of the view control
+	trk                     map[int32]*hz_tracked       //touches that follow a target on the frame engine (view, pointer), by slot
 	wheel_id                int32                       //touch ID of the left stick
 	allocated_id            []bool                      //allocation state of the 10 touch points
 	config                  *simplejson.Json            //mapping config file
@@ -577,6 +578,10 @@ func (self *TouchHandler) touch_require(x int32, y int32, scale bool) int32 {
 func (self *TouchHandler) touch_release(id int32) int32 {
 	self.touch_control_lock.Lock()
 	defer self.touch_control_lock.Unlock()
+	if t, ok := self.trk[id]; ok { // the engine lets it fall, then frees the slot
+		t.release()
+		return -1
+	}
 	logger.Debugf("touch release [%v]", id)
 	if id != -1 {
 		self.allocated_id[int(id)] = false
@@ -592,6 +597,13 @@ func (self *TouchHandler) touch_move(id int32, x int32, y int32, scale bool) {
 	self.touch_control_lock.Lock()
 	defer self.touch_control_lock.Unlock()
 	logger.Debugf("touch move to (%v,%v) [%v]", x, y, id)
+	if t, ok := self.trk[id]; ok {
+		if scale {
+			x, y = self.get_scaled_pos(x, y)
+		}
+		t.set(x, y)
+		return
+	}
 	if id != -1 {
 		if scale {
 			scaled_x, scaled_y := self.get_scaled_pos(x, y)
@@ -666,7 +678,7 @@ func (self *TouchHandler) handel_view_move(offset_x int32, offset_y int32) { //v
 	if self.view_id == -1 {
 		// self.view_current_x, self.view_current_y = self.get_scaled_pos(self.view_init_x+rand_offset(), self.view_init_y+rand_offset())
 		self.view_current_x, self.view_current_y = self.getViewStartPos()
-		self.view_id = self.touch_require(self.view_current_x, self.view_current_y, false)
+		self.view_id = self.touch_require_t(self.view_current_x, self.view_current_y, hz_drag)
 	}
 	self.view_current_x += offset_x * self.view_speed_x
 	self.view_current_y += offset_y * self.view_speed_y
@@ -684,7 +696,7 @@ func (self *TouchHandler) handel_view_move(offset_x int32, offset_y int32) { //v
 	if slide_out || self.view_current_x < 0 || self.view_current_y < 0 { //beyond the swipe boundary or the screen edge (scaled coordinate overflow), go back to the middle and pick a new point
 		// new touch is registered at once (random point inside the inner radius), the old touch is released 5~10ms later, so the touch stays continuous without a gap
 		self.view_current_x, self.view_current_y = self.getViewStartPos()
-		tmp_view_id := self.touch_require(self.view_current_x, self.view_current_y, false)
+		tmp_view_id := self.touch_require_t(self.view_current_x, self.view_current_y, hz_drag)
 		old_view_id := self.view_id
 		self.view_id = tmp_view_id
 		self.view_current_x += offset_x * self.view_speed_x
@@ -1313,8 +1325,7 @@ func (self *TouchHandler) execute_key_action(start time.Time, key_name string, u
 				logger.Errorf("key[%s]%s\tstate abnormal, dropping event", key_name, UDF[up_down])
 				return
 			}
-			x := int32(action.Get("POS").GetIndex(0).MustFloat64()*float64(self.rel_screen_x)) + rand_offset()
-			y := int32(action.Get("POS").GetIndex(1).MustFloat64()*float64(self.rel_screen_y)) + rand_offset()
+			x, y := self.land_xy(key_name, action.Get("POS").GetIndex(0).MustFloat64()*float64(self.rel_screen_x), action.Get("POS").GetIndex(1).MustFloat64()*float64(self.rel_screen_y))
 			self.key_action_state_save.Store(key_name, true)
 			self.view_lock.Lock()
 			self.view_action_select = struct{ x, y int32 }{x, y}

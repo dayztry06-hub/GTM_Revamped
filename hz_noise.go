@@ -73,8 +73,13 @@ type hz_class struct {
 	DriftCutHz                         float64
 	Level                              hz_range // window of the TOUCH_MAJOR level of a contact, raw units
 	LevelSd                            float64
-	Scale                              float64
-	Micro                              hz_micro_params // slides of a resting finger, replaces the slow drift when Rate > 0
+	// WanderSd and WanderTau (raw units, ms) replace the global slow level wander of the touch when above 0:
+	// real swipes ramp their TOUCH_MAJOR up or down by several units within a contact.
+	WanderSd, WanderTau float64
+	WanderVar           float64 // log sd of the wander size between contacts: some swipes are steady, some roll
+	Revert              float64 // pull of the zigzag back to the level, replaces the global MajorRevert when above 0
+	Scale               float64
+	Micro               hz_micro_params // slides of a resting finger, replaces the slow drift when Rate > 0
 }
 
 func (c hz_class) scaled(k float64) hz_class {

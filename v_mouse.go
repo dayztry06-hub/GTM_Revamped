@@ -214,7 +214,7 @@ func (self *v_mouse_controller) on_left_btn(up_down int32) {
 		if up_down == DOWN {
 			self.left_downing = true
 			max_x, max_y := self.get_max_xy_val()
-			self.mouse_id = self.touchHandlerInstance.touch_require(int32(int64(self.mouse_x)*0x7ffffffe/int64(max_x)), int32(int64(self.mouse_y)*0x7ffffffe/int64(max_y)), false)
+			self.mouse_id = self.touchHandlerInstance.touch_require_t(int32(int64(self.mouse_x)*0x7ffffffe/int64(max_x)), int32(int64(self.mouse_y)*0x7ffffffe/int64(max_y)), hz_press)
 
 		} else {
 			self.left_downing = false

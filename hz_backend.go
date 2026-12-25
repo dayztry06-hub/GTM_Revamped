@@ -34,6 +34,7 @@ type hz_runtime struct {
 	wheel    bool
 	wm       hz_wheel_motion
 	land     *hz_lander // nil = the legacy uniform offset
+	track    bool       // mouse look view and vpointer touches run on the frame engine (HUMANIZE.POINTER)
 }
 
 // hz_configure reads the HUMANIZE block of the layout file:
@@ -63,6 +64,7 @@ func (self *TouchHandler) hz_configure(cfg *simplejson.Json, mapper_path string)
 		floor:    b.Get("FLOOR").MustBool(!comp),
 		hold:     b.Get("HOLD").MustBool(true),
 		wheel:    b.Get("WHEEL").MustBool(true),
+		track:    b.Get("POINTER").MustBool(true),
 	}
 	var prof *hz_profile_file
 	ppath := b.Get("TOUCH_PROFILE").MustString(filepath.Join(filepath.Dir(mapper_path), "touch_profile.json"))
@@ -232,4 +234,62 @@ func (self *TouchHandler) touch_move_f(id int32, x, y float64) {
 		sx, sy := self.hz_scaled(x, y)
 		self.send_touch_control_pack(TouchActionMove, id, sx, sy)
 	}
+}
+
+// hz_track_send puts one frame of a tracked touch on the writer.
+func (self *TouchHandler) hz_track_send(action int8, id int32, sx, sy, major int32) {
+	self.touch_control_lock.Lock()
+	defer self.touch_control_lock.Unlock()
+	self.send_touch_control_pack_ex(action, id, sx, sy, major)
+	if hz_fx.enabled() {
+		switch action {
+		case TouchActionRequire:
+			hz_fx.note("down", id, sx, sy, "tracked")
+		case TouchActionRelease:
+			hz_fx.note("up", id, 0, 0, "tracked")
+		}
+	}
+}
+
+// hz_track_done frees the slot of a tracked touch after its last frame.
+func (self *TouchHandler) hz_track_done(id int32) {
+	self.touch_control_lock.Lock()
+	defer self.touch_control_lock.Unlock()
+	delete(self.trk, id)
+	if id >= 0 && int(id) < len(self.allocated_id) {
+		self.allocated_id[id] = false
+	}
+}
+
+func (self *TouchHandler) hz_track_scale() (float64, float64) {
+	return 0x7ffffffe / float64(self.rel_screen_x), 0x7ffffffe / float64(self.rel_screen_y)
+}
+
+// touch_require_t puts a touch down at the scaled point sx, sy. With the humanizer on it is a tracked touch
+// (see hz_track.go): kind hz_drag for the mouse look view, hz_press for the pointer, which also lands with the
+// pointer share of the measured landing spread. Anything else is the plain touch_require.
+func (self *TouchHandler) touch_require_t(sx, sy int32, kind int) int32 {
+	rt := self.hz.Load()
+	if rt == nil || !rt.track {
+		return self.touch_require(sx, sy, false)
+	}
+	var ox, oy float64
+	if kind == hz_press && rt.land != nil {
+		ox, oy = rt.land.offset("POINTER")
+		k := rt.land.p.PointerScale
+		ox, oy = ox*k, oy*k
+	}
+	self.touch_control_lock.Lock()
+	defer self.touch_control_lock.Unlock()
+	for i, v := range self.allocated_id {
+		if !v {
+			self.allocated_id[i] = true
+			if self.trk == nil {
+				self.trk = map[int32]*hz_tracked{}
+			}
+			self.trk[int32(i)] = rt.eng.track(self, int32(i), sx, sy, kind, ox, oy, kind == hz_press)
+			return int32(i)
+		}
+	}
+	return -1
 }
