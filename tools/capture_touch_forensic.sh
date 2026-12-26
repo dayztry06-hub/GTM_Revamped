@@ -5,6 +5,7 @@
 #   bash capture_touch_forensic.sh real_game [minutes]    your own thumb IN THE GAME, 5 minutes by default
 #   bash capture_touch_forensic.sh mapper_game [minutes]  mapper running, keyboard IN THE GAME
 #   bash capture_touch_forensic.sh real_circles [minutes]  your own thumb IN THE GAME doing the circle routine (printed first), 8 minutes by default
+#   bash capture_touch_forensic.sh real_scroll            your own thumb scrolling in the game, 7 phases, about 8 minutes, one bell pattern per phase
 # The two game modes record one long phase (free_game) after a 20 second countdown so you can switch to the game
 # (spoken cues when termux-tts-speak exists, a bell at the start and end), and sample the display refresh rate
 # and the foreground app every 5 seconds into an ### ENV section. Termux keeps running in the background.
@@ -12,7 +13,8 @@
 # The log has a header (device, panel axes, layout stick and buttons) and one getevent -lt block per phase.
 # Each phase starts with a 3 second countdown, a bell, and the same text on screen (and spoken when
 # termux-tts-speak exists). Hands off the screen during the countdown.
-MODE="${1:-real}"
+case "$(basename "$0")" in capture-scroll*) DEFMODE=real_scroll ;; *) DEFMODE=real ;; esac
+MODE="${1:-$DEFMODE}"
 TAG="__TAG__"
 # notify "title" "text": a heads-up notification, a toast over whatever app is in front, a short buzz and speech,
 # so the phases can be followed from inside the game. Needs the Termux:API app and  pkg install termux-api
@@ -27,6 +29,22 @@ notify() {
   fi
   if command -v termux-tts-speak >/dev/null 2>&1; then
     termux-tts-speak "$1. $2" </dev/null >/dev/null 2>&1 &
+  fi
+}
+# banner "title" "text": a short heads-up banner that drops down over the game (scroll capture only).
+# Uses termux-notification (priority max, its own id each time) and removes it again after 8 seconds.
+# Without Termux:API it falls back to a root shell notification.
+BANN=0
+banner() {
+  BANN=$((BANN + 1)); BID=$((7100 + BANN))
+  printf '\a'
+  if command -v termux-notification >/dev/null 2>&1; then
+    termux-notification --id "$BID" --title "$1" --content "$2" --priority max </dev/null >>"$WORK/banner.log" 2>&1
+    BRC=$?
+    if [ "$BANN" = 1 ]; then echo "    first banner sent, exit code $BRC"; [ -s "$WORK/banner.log" ] && sed 's/^/    banner says: /' "$WORK/banner.log"; fi
+    ( sleep 8; termux-notification-remove "$BID" </dev/null >/dev/null 2>&1 ) </dev/null >/dev/null 2>&1 &
+  else
+    su -c "cmd notification post -S bigtext -t '$1' hzscroll$BID '$2'" </dev/null >/dev/null 2>&1 &
   fi
 }
 CFG="${HZ_CFG:-/data/local/tmp/game_hz.json}"
@@ -78,7 +96,7 @@ CDRIFT="$(printf '%s' "$FLAT" | grep -o '"DRIFT_SCALE":{[^{}]*}' | head -1)"
 } > "$OUT"
 
 GAME=0
-case "$MODE" in *_game|real_circles) GAME=1 ;; esac
+case "$MODE" in *_game|real_circles|real_scroll) GAME=1 ;; esac
 case "$MODE" in real*) su -c 'pkill -9 -f "[g]o-touch-mapper_hz"' </dev/null >/dev/null 2>&1 || true ;; esac
 MINS="${2:-5}"
 [ "$MODE" = real_circles ] && MINS="${2:-8}"
@@ -92,14 +110,38 @@ ROUTINE="CIRCLE ROUTINE, in the game lobby or training, thumb on the stick, coun
  7 arcs: quarter and half turns, up to right to down and back, lift between them, 15 each way
  8 validation: strafe left right at your normal pace 20 times, sweep up down through the centre 20 times, hold up 3 s and hold down 3 s, 6 times each, lift between holds
 pause a second between the blocks, the order does not matter, mistakes are fine, just keep going"
+ROUTINE_SCROLL="SCROLL ROUTINE, open the small loot window with a long loot list in it, your own thumb inside that window, scroll the list:
+ you hear N bells = phase N starts after a short pause, ONE bell = the phase is over, then 8 seconds, then the next bells
+ swipe about once a second, alternate finger up (list goes down), finger down, until the single bell. mistakes are fine
+ 1 bell   SHORT: small nudges, one or two rows of the list
+ 2 bells  MEDIUM: about half the window height
+ 3 bells  LONG: the whole window height, from the bottom of the window to the top
+ 4 bells  MIXED: any size in any order, like looking for an item, going past it and back
+ 5 bells  FLICK: fast long flicks, let go while the finger is still moving, let the list glide
+ 6 bells  SLOW: slow deliberate drags, medium length, finger stays down the whole way
+ 7 bells  BURST: 3 to 5 quick swipes in the same direction one after the other, wait 1.5 seconds, same again the other way
+swipe where you really swipe in the window, start spots can vary. phase 1 starts 30 seconds after the countdown begins"
 if [ "$GAME" = 1 ]; then
   case "$MODE" in
     real_game)   TXT="play your normal match with your own thumb: move with the stick, strafe, sprint, fight, use the buttons" ;;
     mapper_game) TXT="play your normal match with keyboard and mouse through the mapper: move, strafe, sprint, fight, use the buttons" ;;
     real_circles) TXT="circle routine, see the list printed above" ;;
+    real_scroll) TXT="scroll routine, see the list printed above" ;;
     *) echo "unknown mode $MODE"; exit 1 ;;
   esac
-  echo "free_game|${HZ_GAME_SECS:-$((MINS * 60))}|$TXT" > "$WORK/phases"
+  if [ "$MODE" = real_scroll ]; then
+    cat > "$WORK/phases" <<'EOF'
+scroll_short|60|loot list: small nudges, one or two rows, up then down, about one a second
+scroll_medium|60|loot list: medium swipes, about half the window height, alternate up and down
+scroll_long|70|loot list: long swipes, the whole window height, alternate up and down
+scroll_mixed|60|loot list: any size in any order, like hunting for an item
+scroll_flick|45|fast long flicks, lift while the finger is still moving, let the list glide
+scroll_slow|50|slow deliberate drags, medium length, finger stays down the whole way
+scroll_burst|45|3 to 5 quick swipes in one direction in a row, wait 1.5 seconds, then the other direction
+EOF
+  else
+    echo "free_game|${HZ_GAME_SECS:-$((MINS * 60))}|$TXT" > "$WORK/phases"
+  fi
 elif [ "$MODE" = real ]; then
 cat > "$WORK/phases" <<'EOF'
 rest|6|hands off the screen completely, do not touch anything
@@ -149,25 +191,45 @@ while IFS='|' read -r NAME SECS TXT; do
   echo "    $TXT"
   if [ "$GAME" = 1 ]; then
     CD="${HZ_COUNTDOWN:-20}"
+    if [ "$MODE" = real_scroll ]; then
+      if [ "$N" = 1 ]; then CD="${HZ_COUNTDOWN:-30}"; echo; printf '%s\n' "$ROUTINE_SCROLL"; else CD="${HZ_GAP:-8}"; fi
+    fi
     if [ "$MODE" = real_circles ]; then
       CD="${HZ_COUNTDOWN:-60}"
       echo
       printf '%s\n' "$ROUTINE"
     fi
-    echo "    open the game now, recording starts in $CD seconds and runs $MINS minutes"
-    notify "SWITCH TO THE GAME" "recording starts in $CD seconds, runs $((SECS / 60)) min $((SECS % 60)) s"
-    sleep "$CD"
-    echo
-    notify "RECORDING" "$TXT"
+    if [ "$MODE" = real_scroll ]; then
+      echo "    phase $N starts in $CD seconds (bell count $N, then it records for $SECS s, ONE bell ends it)"
+      LBL="${NAME#scroll_}"
+      if [ "$N" = 1 ]; then
+        banner "SCROLL LOGGER" "banner test, switch to the game now. phase 1 ($LBL) in $CD s"
+        if command -v termux-notification >/dev/null 2>&1; then echo "    banners: termux-notification"; else echo "    banners: root cmd notification (no termux-api)"; fi
+      else
+        banner "SCROLL $N/$TOTAL $LBL" "starts in $CD s, get ready"
+      fi
+      sleep "$CD"
+      echo
+      banner "GO $N/$TOTAL $LBL" "$TXT"
+      B=0
+      while [ "$B" -lt "$N" ]; do printf '\a'; sleep 0.5; B=$((B + 1)); done
+      sleep 1
+    else
+      echo "    open the game now, recording starts in $CD seconds and runs $MINS minutes"
+      notify "SWITCH TO THE GAME" "recording starts in $CD seconds, runs $((SECS / 60)) min $((SECS % 60)) s"
+      sleep "$CD"
+      echo
+      notify "RECORDING" "$TXT"
+    fi
     touch "$WORK/rec"
     (
       TICK=0
       while [ -e "$WORK/rec" ]; do
         TICK=$((TICK + 1)); EL=$((TICK * 5 - 5))
-        if [ "$EL" -gt 0 ] && [ $((EL % 60)) -eq 0 ] && [ "$EL" -lt "$SECS" ]; then
+        if [ "$MODE" != real_scroll ] && [ "$EL" -gt 0 ] && [ $((EL % 60)) -eq 0 ] && [ "$EL" -lt "$SECS" ]; then
           notify "RECORDING" "minute $((EL / 60)) done, $(( (SECS - EL + 59) / 60 )) to go"
         fi
-        if [ "$EL" -eq $((SECS - 30 - (SECS - 30) % 5)) ] && [ "$SECS" -gt 60 ]; then
+        if [ "$MODE" != real_scroll ] && [ "$EL" -eq $((SECS - 30 - (SECS - 30) % 5)) ] && [ "$SECS" -gt 60 ]; then
           notify "RECORDING" "30 seconds left, keep playing"
         fi
         T="$(date +%s.%N)"
@@ -183,12 +245,15 @@ while IFS='|' read -r NAME SECS TXT; do
     for i in 3 2 1; do printf ' %s' "$i"; sleep 1; done
     echo
   fi
-  printf '\a'
+  [ "$MODE" = real_scroll ] || printf '\a'
   echo "GO"
   su -c "timeout $SECS getevent -lt $DEV" > "$WORK/$NAME.raw" 2>/dev/null </dev/null
   rm -f "$WORK/rec"
-  if [ "$GAME" = 1 ]; then
+  if [ "$GAME" = 1 ] && [ "$MODE" != real_scroll ]; then
     notify "DONE" "recording finished, you can leave the game and open Termux"
+  fi
+  if [ "$MODE" = real_scroll ]; then
+    if [ "$N" -lt "$TOTAL" ]; then banner "STOP $N/$TOTAL $LBL" "hands off, next phase in ${HZ_GAP:-8} s"; else banner "STOP $N/$TOTAL $LBL" "last phase over, saving the log"; fi
   fi
   { echo "### PHASE $NAME"; cat "$WORK/$NAME.raw"; } >> "$OUT"
   printf '\a'
@@ -208,6 +273,7 @@ case "$MODE" in mapper|mapper_game)
     echo "no mapper forensic csv found in /data/local/tmp"
   fi ;;
 esac
+[ "$MODE" = real_scroll ] && banner "SCROLL LOGGER DONE" "log saved, open Termux and send it"
 rm -rf "$WORK"
 echo
 echo "saved: $OUT"
