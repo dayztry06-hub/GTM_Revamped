@@ -23,6 +23,18 @@ func scroll_dir(key_name string, action *simplejson.Json) float64 {
 	return -1
 }
 
+// wheel_click_scrolls reports whether a CLICK on this key is a scroll: the layout editor stores a wheel key you
+// place on the screen as {"TYPE": "CLICK", "POS": [x, y]}. With the humanizer and HUMANIZE.SCROLL on (and
+// SCROLL.WHEEL_KEYS not false) such a key scrolls around POS instead of tapping it. "SCROLL": false on the key
+// keeps the plain tap.
+func (self *TouchHandler) wheel_click_scrolls(key_name string, action *simplejson.Json) bool {
+	if !hz_is_scroll_wheel_key(key_name) {
+		return false
+	}
+	rt := self.hz_for(action)
+	return rt != nil && rt.scroll && rt.scroll_keys && action.Get("SCROLL").MustBool(true)
+}
+
 // scroll_key answers one press of a SCROLL key (one wheel notch): "POS" is the centre of the scroll area in
 // screen fractions, optional "AREA": [x0, y0, x1, y1] limits the swipes to the list window.
 func (self *TouchHandler) scroll_key(key_name string, action *simplejson.Json) {

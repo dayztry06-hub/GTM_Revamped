@@ -166,6 +166,9 @@ func hz_gen_scroll(r *hz_rng, p *hz_params, fatigue, d, energy, dirn float64) (s
 	return ss, lnv
 }
 
+// hz_is_scroll_wheel_key: the vertical wheel keys the layout editor offers (the horizontal wheel has no scroll model).
+func hz_is_scroll_wheel_key(key string) bool { return key == "REL_WHEEL_UP" || key == "REL_WHEEL_DOWN" }
+
 // hz_rect is a scroll area in px. The zero value means no limit.
 type hz_rect struct{ x0, y0, x1, y1 float64 }
 

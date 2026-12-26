@@ -1183,6 +1183,10 @@ func (self *TouchHandler) execute_key_action(start time.Time, key_name string, u
 		}
 	case "CLICK": //runs once on press only, no state is saved so down is not answered and no down arrives here
 		if up_down == DOWN {
+			if self.wheel_click_scrolls(key_name, action) { //the layout editor stores a placed wheel key as CLICK: with the humanizer on that scrolls
+				self.scroll_key(key_name, action)
+				return
+			}
 			go (func() {
 				x, y := self.land_xy(key_name, action.Get("POS").GetIndex(0).MustFloat64()*float64(self.rel_screen_x), action.Get("POS").GetIndex(1).MustFloat64()*float64(self.rel_screen_y))
 				if self.hz_for(action) != nil {

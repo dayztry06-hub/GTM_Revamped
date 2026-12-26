@@ -27,15 +27,16 @@ func hz_resolve_attrs(p touch_control_pack, fresh bool) int32 {
 
 // hz_runtime is what the handler reads on every key event.
 type hz_runtime struct {
-	eng      *hz_engine
-	misclick bool
-	floor    bool
-	hold     bool
-	wheel    bool
-	wm       hz_wheel_motion
-	land     *hz_lander // nil = the legacy uniform offset
-	track    bool       // mouse look view and vpointer touches run on the frame engine (HUMANIZE.POINTER)
-	scroll   bool       // wheel notches become measured thumb swipes (HUMANIZE.SCROLL.ENABLED)
+	eng         *hz_engine
+	misclick    bool
+	floor       bool
+	hold        bool
+	wheel       bool
+	wm          hz_wheel_motion
+	land        *hz_lander // nil = the legacy uniform offset
+	track       bool       // mouse look view and vpointer touches run on the frame engine (HUMANIZE.POINTER)
+	scroll      bool       // wheel notches become measured thumb swipes (HUMANIZE.SCROLL.ENABLED)
+	scroll_keys bool       // a CLICK on a wheel key scrolls (HUMANIZE.SCROLL.WHEEL_KEYS)
 }
 
 // hz_configure reads the HUMANIZE block of the layout file:
@@ -61,12 +62,13 @@ func (self *TouchHandler) hz_configure(cfg *simplejson.Json, mapper_path string)
 	pname := b.Get("PROFILE").MustString("full")
 	comp := pname == "competitive"
 	rt := &hz_runtime{
-		misclick: b.Get("MISCLICK").MustBool(!comp),
-		floor:    b.Get("FLOOR").MustBool(!comp),
-		hold:     b.Get("HOLD").MustBool(true),
-		wheel:    b.Get("WHEEL").MustBool(true),
-		track:    b.Get("POINTER").MustBool(true),
-		scroll:   b.Get("SCROLL").Get("ENABLED").MustBool(true),
+		misclick:    b.Get("MISCLICK").MustBool(!comp),
+		floor:       b.Get("FLOOR").MustBool(!comp),
+		hold:        b.Get("HOLD").MustBool(true),
+		wheel:       b.Get("WHEEL").MustBool(true),
+		track:       b.Get("POINTER").MustBool(true),
+		scroll:      b.Get("SCROLL").Get("ENABLED").MustBool(true),
+		scroll_keys: b.Get("SCROLL").Get("WHEEL_KEYS").MustBool(true),
 	}
 	var prof *hz_profile_file
 	ppath := b.Get("TOUCH_PROFILE").MustString(filepath.Join(filepath.Dir(mapper_path), "touch_profile.json"))

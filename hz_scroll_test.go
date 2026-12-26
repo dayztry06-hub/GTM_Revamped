@@ -310,3 +310,11 @@ func TestHzScrollConfigBlock(t *testing.T) {
 		t.Fatalf("defaults: %+v", d)
 	}
 }
+
+func TestHzScrollWheelKeys(t *testing.T) {
+	for k, want := range map[string]bool{"REL_WHEEL_UP": true, "REL_WHEEL_DOWN": true, "REL_HWHEEL_UP": false, "BTN_LEFT": false, "": false} {
+		if hz_is_scroll_wheel_key(k) != want {
+			t.Errorf("%q: want %v", k, want)
+		}
+	}
+}
