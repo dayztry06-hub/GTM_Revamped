@@ -245,6 +245,19 @@ func (self *v_mouse_controller) loop_handel_v_mouse_wheel_move() {
 		case <-global_close_signal:
 			return
 		case value := <-self.wheel_move_chan:
+			if th := self.touchHandlerInstance; th != nil {
+				if rt := th.hz.Load(); rt != nil && rt.scroll {
+					// humanizer: the notch becomes a measured thumb swipe centred on the pointer (value > 0 moves the finger down)
+					max_x, max_y := self.get_max_xy_val()
+					sx, sy := float64(th.rel_screen_x), float64(th.rel_screen_y)
+					dirn := -1
+					if value > 0 {
+						dirn = 1
+					}
+					rt.eng.scroll_notch(dirn, float64(self.mouse_x)*sx/float64(max_x), float64(self.mouse_y)*sy/float64(max_y), hz_rect{x0: 0, y0: 0, x1: sx, y1: sy}, rt.eng.p.Scroll.PointerMid)
+					continue
+				}
+			}
 			counter = 0
 			max_x, max_y := self.get_max_xy_val()
 			if wheel_move_id == -1 {

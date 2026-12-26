@@ -1347,6 +1347,10 @@ func (self *TouchHandler) execute_key_action(start time.Time, key_name string, u
 			}
 			self.view_lock.Unlock()
 		}
+	case "SCROLL": //wheel notch or key press becomes a thumb swipe on a scrolling list, answers the press only
+		if up_down == DOWN {
+			self.scroll_key(key_name, action)
+		}
 	case "SMART_TOGGLE":
 		separat := action.Get("SEPARAT").MustBool() //whether a double click is one down and up, or one key press per point
 		release_mouse := action.Get("RELEASE_MOUSE").MustBool()

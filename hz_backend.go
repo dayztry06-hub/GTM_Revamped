@@ -35,6 +35,7 @@ type hz_runtime struct {
 	wm       hz_wheel_motion
 	land     *hz_lander // nil = the legacy uniform offset
 	track    bool       // mouse look view and vpointer touches run on the frame engine (HUMANIZE.POINTER)
+	scroll   bool       // wheel notches become measured thumb swipes (HUMANIZE.SCROLL.ENABLED)
 }
 
 // hz_configure reads the HUMANIZE block of the layout file:
@@ -65,6 +66,7 @@ func (self *TouchHandler) hz_configure(cfg *simplejson.Json, mapper_path string)
 		hold:     b.Get("HOLD").MustBool(true),
 		wheel:    b.Get("WHEEL").MustBool(true),
 		track:    b.Get("POINTER").MustBool(true),
+		scroll:   b.Get("SCROLL").Get("ENABLED").MustBool(true),
 	}
 	var prof *hz_profile_file
 	ppath := b.Get("TOUCH_PROFILE").MustString(filepath.Join(filepath.Dir(mapper_path), "touch_profile.json"))

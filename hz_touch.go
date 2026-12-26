@@ -98,6 +98,8 @@ type hz_params struct {
 	WheelPathScale, WheelPathLean float64
 	// Land is where a thumb touches down on a button (hz_land.go; Scale 0 = the legacy uniform +-10 px).
 	Land hz_land_params
+	// Scroll is the thumb swipe on a scrolling list, driven by wheel notches (hz_scroll.go).
+	Scroll hz_scroll_params
 }
 
 // hz_competitive_classes are the drift budgets: slow, mean-reverting, hard
@@ -146,7 +148,7 @@ func hz_default_params() hz_params {
 		FloorMs: 150, FloorDelayMin: 50, FloorDelayMax: 150,
 		ClockEpsMs: 2, ClockDitherMin: 2, ClockDitherMax: 6,
 		GapMin: 50, GapP50: 183, GapP95: 1651,
-		WheelSettleMs: wheel_settle_ms, WheelReturnMs: wheel_return_ms, WheelRiseTauMs: wheel_rise_tau_ms, WheelTailMs: wheel_tail_tau_ms, WheelTailMix: wheel_tail_mix, WheelFrameHz: wheel_frame_hz, WheelLandDwell: 1, ReleaseFall: true, WheelSubpx: true, WheelLandSpread: 0.35, ReleaseCarry: 1, WheelReachJitter: 0.05, WheelPathScale: 1, WheelPathLean: 2, Land: hz_land_defaults(),
+		WheelSettleMs: wheel_settle_ms, WheelReturnMs: wheel_return_ms, WheelRiseTauMs: wheel_rise_tau_ms, WheelTailMs: wheel_tail_tau_ms, WheelTailMix: wheel_tail_mix, WheelFrameHz: wheel_frame_hz, WheelLandDwell: 1, ReleaseFall: true, WheelSubpx: true, WheelLandSpread: 0.35, ReleaseCarry: 1, WheelReachJitter: 0.05, WheelPathScale: 1, WheelPathLean: 2, Land: hz_land_defaults(), Scroll: hz_scroll_defaults(),
 		GraceMin: 90, GraceMean: 170, GraceMax: 400, GraceSd: 55,
 	}
 }

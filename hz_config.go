@@ -150,6 +150,22 @@ func hz_apply_config(p *hz_params, b map[string]any, legacy *[]string) {
 		hz_set(&p.Land.Rho, ld, "RHO")
 		hz_set(&p.Land.PointerScale, ld, "POINTER_SCALE")
 	}
+	if sc := hz_sub(b, "SCROLL"); sc != nil {
+		hz_set(&p.Scroll.CollectMs, sc, "COLLECT_MS")
+		hz_set(&p.Scroll.SpeedScale, sc, "SPEED_SCALE")
+		hz_set(&p.Scroll.GapMed, sc, "GAP_MS")
+		hz_set(&p.Scroll.ChainMs, sc, "CHAIN_MS")
+		hz_set(&p.Scroll.StartSdX, sc, "START_SD_X")
+		hz_set(&p.Scroll.DSd, sc, "DIST_SD")
+		hz_set(&p.Scroll.MaxPx, sc, "MAX_PX")
+		if a, ok := sc["NOTCH_PX"].([]any); ok && len(a) == len(p.Scroll.NotchPx) {
+			for i, v := range a {
+				if f, ok := hz_num(map[string]any{"v": v}, "v"); ok {
+					p.Scroll.NotchPx[i] = f
+				}
+			}
+		}
+	}
 	if wm := hz_sub(b, "WHEEL_MOTION"); wm != nil {
 		hz_set(&p.WheelSettleMs, wm, "SETTLE_MS")
 		hz_set(&p.WheelReturnMs, wm, "RETURN_MS")
@@ -211,6 +227,15 @@ func hz_check(p *hz_params) error {
 	}
 	if p.Land.Scale < 0 || p.Land.Scale > 2 || p.Land.SdX < 0 || p.Land.SdX > 40 || p.Land.Aspect < 0.3 || p.Land.Aspect > 2 || p.Land.Tail < 0 || p.Land.Tail > 0.9 || p.Land.TailMul < 1 || p.Land.TailMul > 3 || p.Land.Cap < 0 || p.Land.Cap > 150 || p.Land.Rho < 0 || p.Land.Rho > 0.95 || p.Land.PointerScale < 0 || p.Land.PointerScale > 2 {
 		return fmt.Errorf("LANDING: SCALE %v (0 = legacy, up to 2) SD_X %v (0..40) ASPECT %v (0.3..2) TAIL %v (0..0.9) TAIL_MUL %v (1..3) CAP %v (0..150) RHO %v (0..0.95)", p.Land.Scale, p.Land.SdX, p.Land.Aspect, p.Land.Tail, p.Land.TailMul, p.Land.Cap, p.Land.Rho)
+	}
+	if sp := p.Scroll; sp.SpeedScale < 0.2 || sp.SpeedScale > 4 || sp.CollectMs < 0 || sp.CollectMs > 200 || sp.DSd < 0 || sp.DSd > 0.8 || sp.GapMed < 40 || sp.GapMed > 2000 || sp.ChainMs < 0 || sp.MaxPx < 100 || sp.MaxPx > 2000 || sp.StartSdX < 0 || sp.StartSdX > 80 {
+		return fmt.Errorf("SCROLL: SPEED_SCALE %v (0.2..4) COLLECT_MS %v (0..200) DIST_SD %v (0..0.8) GAP_MS %v (40..2000) CHAIN_MS %v MAX_PX %v (100..2000) START_SD_X %v (0..80)", sp.SpeedScale, sp.CollectMs, sp.DSd, sp.GapMed, sp.ChainMs, sp.MaxPx, sp.StartSdX)
+	} else {
+		for i, v := range sp.NotchPx {
+			if v < 20 || (i > 0 && v < sp.NotchPx[i-1]) {
+				return fmt.Errorf("SCROLL: NOTCH_PX must rise from 20 px up, got %v", sp.NotchPx)
+			}
+		}
 	}
 	if p.WheelSettleMs < 15 || p.WheelSettleMs > 1500 || p.WheelReturnMs < 15 || p.WheelReturnMs > 800 {
 		return fmt.Errorf("WHEEL_MOTION: SETTLE_MS %v (15..1500) RETURN_MS %v (15..800)", p.WheelSettleMs, p.WheelReturnMs)

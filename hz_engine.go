@@ -48,6 +48,7 @@ type hz_engine struct {
 	keys             map[string]*hz_key_state
 	misclick_enabled bool
 	scales           [4]atomic.Uint64 // DRIFT_SCALE per class as float64 bits
+	sc               hz_scroller      // wheel notches to thumb swipes (hz_scroll.go)
 }
 
 func hz_new_engine(seed uint64, p hz_params, be hz_backend, clk hz_clock) *hz_engine {
